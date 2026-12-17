@@ -2903,7 +2903,7 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
       }
 
       container.innerHTML = filtered.map(item => {
-        const safeUrl = item.source_url && /^https?:\/\//i.test(item.source_url) ? item.source_url : '';
+        const safeUrl = typeof item.source_url === 'string' && /^https?:\/\//i.test(item.source_url) ? item.source_url : '';
         const tags = Array.isArray(item.tags) ? item.tags : [];
         const hasBody = item.body && item.body.trim() && item.body.trim() !== (item.summary || '').trim();
         return `

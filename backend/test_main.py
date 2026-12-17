@@ -169,29 +169,41 @@ def test_dossier_parse_markdown_and_plain_fallback():
     import dossier
 
     md = """## Tijdlijn
+- Eerste bullet voor subkopje https://example.test/pre 2026-12-01
 ### Eerste waarneming
 Datum 2026-12-01 bij https://example.test/bericht #maritiem #check
 Extra regel detail.
 
 ## Bronnen
 - Openbaar rapport https://example.test/rapport 2026-12-10 #bron
-- Tweede bron zonder link
+- Openbaar rapport https://example.test/rapport 2026-12-10 #bron
+2. Tweede bron zonder link
 """
     items = dossier.parse_notebook_payload(md, fmt="markdown", default_source="NLM Export")
-    assert len(items) == 3
+    assert len(items) == 4
     assert items[0]["category"] == "TIJDLIJN"
-    assert items[0]["title"] == "Eerste waarneming"
-    assert items[0]["event_date"] == "2026-12-01"
-    assert items[0]["source_url"] == "https://example.test/bericht"
-    assert "maritiem" in items[0]["tags"]
-    assert items[1]["category"] == "BRON"
-    assert items[1]["source_url"] == "https://example.test/rapport"
+    assert items[0]["source_url"] == "https://example.test/pre"
+    assert items[1]["category"] == "TIJDLIJN"
+    assert items[1]["title"] == "Eerste waarneming"
+    assert items[1]["event_date"] == "2026-12-01"
+    assert items[1]["source_url"] == "https://example.test/bericht"
+    assert "maritiem" in items[1]["tags"]
     assert items[2]["category"] == "BRON"
+    assert items[2]["source_url"] == "https://example.test/rapport"
+    assert items[3]["category"] == "BRON"
 
     plain = "Losse notitie uit het notebook zonder kopjes."
     plain_items = dossier.parse_notebook_payload(plain, fmt="auto")
     assert len(plain_items) == 1
     assert plain_items[0]["category"] == "NOTITIE"
+
+    prose_with_fence = """Hier is je export:
+```json
+{"items": [{"category": "NOTITIE", "title": "Uit prose", "tags": [null, "ok"]}]}
+```"""
+    fenced_prose_items = dossier.parse_notebook_payload(prose_with_fence, fmt="auto")
+    assert len(fenced_prose_items) == 1
+    assert fenced_prose_items[0]["tags"] == ["ok"]
 
 
 def test_dossier_parse_validation_errors():
@@ -208,8 +220,7 @@ def test_dossier_parse_validation_errors():
 
 def test_dossier_endpoints_import_list_delete_export(monkeypatch):
     fake_cur = MagicMock()
-    # import: two items (1 inserted, 1 updated), plus total count
-    fake_cur.fetchone.side_effect = [(True,), (False,), (2,)]
+    fake_cur.fetchone.side_effect = [{"inserted": True}, {"inserted": False}, {"total": 2}]
     fake_conn = MagicMock()
     fake_conn.cursor.return_value = fake_cur
     monkeypatch.setattr(main, "get_conn", lambda: fake_conn)
@@ -232,6 +243,18 @@ def test_dossier_endpoints_import_list_delete_export(monkeypatch):
 
     # invalid empty payload -> 422
     assert client.post("/api/dossier/import", json={"content": "   "}).status_code == 422
+
+    # import DB error -> rollback and cleanup
+    err_cur = MagicMock()
+    err_cur.execute.side_effect = RuntimeError("db write fail")
+    err_conn = MagicMock()
+    err_conn.cursor.return_value = err_cur
+    monkeypatch.setattr(main, "get_conn", lambda: err_conn)
+    err_client = TestClient(main.app, raise_server_exceptions=False)
+    assert err_client.post("/api/dossier/import", json={"content": '[{"title":"X"}]'}).status_code == 500
+    err_conn.rollback.assert_called_once()
+    err_cur.close.assert_called_once()
+    err_conn.close.assert_called_once()
 
     # GET /api/dossier
     fake_cur2 = MagicMock()
@@ -268,6 +291,7 @@ def test_dossier_endpoints_import_list_delete_export(monkeypatch):
     monkeypatch.setattr(main, "get_conn", lambda: fake_conn4)
     exp_resp = client.get("/api/dossier/export")
     assert exp_resp.status_code == 200
+    assert "attachment;" in exp_resp.headers.get("content-disposition", "")
     assert exp_resp.json()["count"] == 1
     fake_cur4.close.assert_called_once()
     fake_conn4.close.assert_called_once()

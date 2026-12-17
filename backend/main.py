@@ -6,7 +6,9 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -174,7 +176,11 @@ def startup_event():
         try:
             cur = conn.cursor()
             try:
-                cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
+                try:
+                    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
+                    conn.commit()
+                except Exception:
+                    conn.rollback()  # existing duplicates or DB not ready: keep fallback dedupe
                 cur.execute(
                     """CREATE TABLE IF NOT EXISTS dossier_items (
                         id SERIAL PRIMARY KEY,
@@ -200,7 +206,7 @@ def startup_event():
         finally:
             conn.close()
     except Exception:
-        pass  # existing duplicates or DB not ready: fall back to NOT EXISTS dedupe
+        pass
     scheduler.start()
 
 @app.get("/api/health")
@@ -361,6 +367,9 @@ def import_dossier(req: DossierImportRequest):
             total = int(_first_col(cur.fetchone()) or 0)
             conn.commit()
             return {"inserted": inserted, "updated": updated, "total": total}
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             cur.close()
     finally:
@@ -379,6 +388,11 @@ def delete_dossier_item(item_id: int):
                 raise HTTPException(status_code=404, detail="Dossier-item niet gevonden.")
             conn.commit()
             return {"deleted": item_id}
+        except HTTPException:
+            raise
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             cur.close()
     finally:
@@ -398,11 +412,19 @@ def export_dossier():
                    ORDER BY category, updated_at DESC, id DESC"""
             )
             rows = cur.fetchall()
-            return {
-                "exported_at": datetime.now(timezone.utc).isoformat(),
-                "count": len(rows),
-                "items": rows,
-            }
+            payload = jsonable_encoder(
+                {
+                    "exported_at": datetime.now(timezone.utc).isoformat(),
+                    "count": len(rows),
+                    "items": rows,
+                }
+            )
+            return JSONResponse(
+                content=payload,
+                headers={
+                    "Content-Disposition": 'attachment; filename="osint-dossier-export.json"'
+                },
+            )
         finally:
             cur.close()
     finally:

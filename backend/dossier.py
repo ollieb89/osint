@@ -109,10 +109,16 @@ def compute_content_hash(
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
-def _strip_code_fences(text: str) -> str:
+def _strip_code_fences(text: str, fmt: str = "auto") -> str:
     stripped = text.strip()
     match = re.match(r"^```(?:json|markdown|md)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```\s*$", stripped, re.IGNORECASE)
-    return match.group(1).strip() if match else stripped
+    if match:
+        return match.group(1).strip()
+    if fmt == "json" or not re.search(r"^#{1,3}\s+", stripped, re.MULTILINE):
+        inner = re.search(r"```json[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```", stripped, re.IGNORECASE)
+        if inner:
+            return inner.group(1).strip()
+    return stripped
 
 
 def _normalize_tags(raw_tags: Any) -> list[str]:
@@ -124,6 +130,8 @@ def _normalize_tags(raw_tags: Any) -> list[str]:
         return []
     seen: list[str] = []
     for tag in raw_tags:
+        if tag is None or isinstance(tag, (dict, list)):
+            continue
         val = str(tag).strip().lstrip("#")
         if val and val not in seen:
             seen.append(val[:40])
@@ -142,7 +150,7 @@ def _make_item(
     tags: list[str] | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    clean_title = str(title or "").strip()
+    clean_title = str(title or "").strip()[:400]
     if not clean_title:
         return None
     norm_cat = normalize_category(category)
@@ -159,7 +167,7 @@ def _make_item(
 
     return {
         "category": norm_cat,
-        "title": clean_title[:400],
+        "title": clean_title,
         "summary": clean_summary[:1000],
         "body": clean_body,
         "source_name": clean_source,
@@ -249,7 +257,7 @@ def _parse_markdown_items(text: str, default_source: str) -> list[dict[str, Any]
             bullets: list[str] = []
             prose: list[str] = []
             for ln in section_lines:
-                m = re.match(r"^\s*[-*]\s+(.+)$", ln)
+                m = re.match(r"^\s*(?:[-*]|\d+[.)])\s+(.+)$", ln)
                 if m:
                     bullets.append(m.group(1).strip())
                 elif ln.strip():
@@ -278,10 +286,7 @@ def _parse_markdown_items(text: str, default_source: str) -> list[dict[str, Any]
             flush_section()
             current_cat = normalize_category(h2.group(1))
         elif h3:
-            if current_sub_title is not None:
-                flush_section()
-            else:
-                section_lines = []
+            flush_section()
             current_sub_title = h3.group(1).strip()
         elif h1 and not items and current_sub_title is None and not section_lines:
             # Top-level document title: keep scanning
@@ -308,8 +313,10 @@ def parse_notebook_payload(
     if len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
         raise ValueError(f"Import overschrijdt maximum van {MAX_CONTENT_BYTES} bytes.")
 
-    unwrapped = _strip_code_fences(content)
+    unwrapped = _strip_code_fences(content, fmt=fmt)
     use_json = fmt == "json" or (fmt == "auto" and unwrapped[:1] in ("{", "["))
-    if use_json:
-        return _parse_json_items(unwrapped, default_source)
-    return _parse_markdown_items(unwrapped, default_source)
+    parsed = _parse_json_items(unwrapped, default_source) if use_json else _parse_markdown_items(unwrapped, default_source)
+    deduped: dict[str, dict[str, Any]] = {}
+    for item in parsed:
+        deduped[item["content_hash"]] = item
+    return list(deduped.values())
