@@ -161,6 +161,11 @@
         <button onclick="switchTab('tab-logbook')" data-tab="tab-logbook" class="tab-btn whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold text-slate-400 hover:text-slate-200 transition flex items-center gap-1.5">
           <span>6. Logboek, Export &amp; ROOD</span>
         </button>
+        <!-- v4.5-selfhosted: NotebookLM Dossier nav -->
+        <button onclick="switchTab('tab-dossier')" data-tab="tab-dossier" class="tab-btn whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold text-slate-400 hover:text-slate-200 transition flex items-center gap-1.5">
+          <span>7. NotebookLM Dossier</span>
+          <span id="nav-dossier-badge" class="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-500/15 text-emerald-300">0</span>
+        </button>
       </div>
     </nav>
   </header>
@@ -1359,6 +1364,83 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 7: NOTEBOOKLM DOSSIER & BRONNEN (v4.5-selfhosted)               -->
+    <!-- =================================================================== -->
+    <section id="tab-dossier" class="tab-panel hidden space-y-5">
+      <div class="bg-surface border border-borderSubtle rounded-xl p-4 sm:p-5 space-y-4">
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2">
+              <h2 class="text-sm sm:text-base font-bold text-white">NotebookLM Dossier &amp; Bronnen (PostgreSQL)</h2>
+              <span id="dossier-total-pill" class="px-2 py-0.5 text-[10px] font-mono rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">0 ITEMS</span>
+            </div>
+            <p class="text-xs text-slate-400 mt-1">
+              Server-side opgeslagen achter jouw Google-login (niet in GitHub of browser-cache). Importeer alle bronnen, tijdlijnen, entiteiten en notities uit NotebookLM via JSON of Markdown.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="toggleDossierImport()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
+              + Importeer uit NotebookLM
+            </button>
+            <button onclick="copyNotebookExportPrompt()" class="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-semibold transition">
+              Kopieer NotebookLM Export-Prompt
+            </button>
+            <button onclick="exportDossierJson()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-borderSubtle text-xs font-semibold transition">
+              Exporteer DB (.json)
+            </button>
+          </div>
+        </div>
+
+        <div id="dossier-import-panel" class="hidden p-4 rounded-xl bg-obsidian border border-emerald-500/30 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-emerald-300">Importeer NotebookLM Export (JSON of Markdown)</h3>
+            <span class="text-[11px] text-slate-400 font-mono">Bestaande items worden via SHA-256 idempotent bijgewerkt</span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1" for="dossier-file-input">Upload .json / .md / .txt bestand</label>
+              <input id="dossier-file-input" type="file" accept=".json,.md,.txt" onchange="handleDossierFileUpload(event)" class="w-full text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-slate-800 file:text-cyan-300 hover:file:bg-slate-700">
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1" for="dossier-import-format">Formaat</label>
+              <select id="dossier-import-format" class="w-full bg-surface border border-borderSubtle rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+                <option value="auto">Auto-detect (JSON / Markdown)</option>
+                <option value="json">JSON ({ items: [...] })</option>
+                <option value="markdown">Markdown (## Categorie / ### Item)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1" for="dossier-source-label">Standaard bronlabel</label>
+              <input id="dossier-source-label" type="text" value="NotebookLM" maxlength="120" class="w-full bg-surface border border-borderSubtle rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+            </div>
+          </div>
+          <textarea id="dossier-import-text" rows="8" placeholder="Plak hier de JSON- of Markdown-export uit NotebookLM..." class="w-full bg-surface border border-borderSubtle rounded-lg p-3 text-xs font-mono text-slate-200 focus:outline-none focus:border-emerald-500"></textarea>
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <label class="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input id="dossier-replace-all" type="checkbox" class="rounded bg-surface border-borderSubtle text-rose-500">
+              <span>Vervang alle bestaande dossier-items (verwijder eerst oude items in DB)</span>
+            </label>
+            <div class="flex items-center gap-2">
+              <button onclick="toggleDossierImport(false)" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition">Sluiten</button>
+              <button id="btn-dossier-submit" onclick="submitDossierImport()" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition">
+                Importeer naar PostgreSQL
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-1">
+          <div id="dossier-category-pills" class="flex flex-wrap gap-1.5"></div>
+          <div class="w-full md:w-72">
+            <input id="dossier-search" type="search" oninput="renderDossierItems()" placeholder="Zoek op titel, tekst, bron of tag..." class="w-full bg-obsidian border border-borderSubtle rounded-lg px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500">
+          </div>
+        </div>
+      </div>
+
+      <div id="dossier-items-container" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
     </section>
 
   </main>
@@ -2627,10 +2709,236 @@
       renderLogbook();
     }
 
+    // =========================================================================
+    // 10. NOTEBOOKLM DOSSIER & BRONNEN (v4.5-selfhosted)
+    // =========================================================================
+    const DOSSIER_CATEGORY_META = [
+      { key: 'ALL', label: 'Alle' },
+      { key: 'TIJDLIJN', label: 'Tijdlijn' },
+      { key: 'ENTITEIT', label: 'Entiteiten' },
+      { key: 'DOSSIER', label: 'Dossiers' },
+      { key: 'MARITIEM', label: 'Maritiem' },
+      { key: 'GAT', label: 'Inlichtingengaten' },
+      { key: 'BEWIJS', label: 'Bewijskluis' },
+      { key: 'BRON', label: 'Bronnen' },
+      { key: 'NOTITIE', label: 'Notities' }
+    ];
+
+    const NOTEBOOK_EXPORT_PROMPT = `Exporteer ALLE bronnen, tijdlijnfeiten, personen/entiteiten, zaken, maritieme/luchtvaartgegevens, openstaande inlichtingengaten, bewijsstukken en losse notities uit dit volledige NotebookLM-notebook naar één geldig JSON-object. Laat geen feiten, data, bedragen, namen of bronverwijzingen weg.
+
+Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
+{
+  "items": [
+    {
+      "category": "TIJDLIJN | ENTITEIT | DOSSIER | MARITIEM | GAT | BEWIJS | BRON | NOTITIE",
+      "title": "Korte duidelijke titel",
+      "summary": "Kernfeiten in 1-2 zinnen",
+      "body": "Volledige details, context, citaten en relaties uit de bronnen",
+      "source_name": "Naam van de bron of notitie",
+      "source_url": "https://... (of leeg)",
+      "event_date": "YYYY-MM-DD (of leeg)",
+      "confidence": "A1 / B2 / C3",
+      "tags": ["trefwoord1", "trefwoord2"]
+    }
+  ]
+}`;
+
+    let dossierState = { total: 0, counts: {}, items: [], activeCategory: 'ALL' };
+
+    async function loadDossierFromServer() {
+      try {
+        const res = await fetchWithTimeout('/api/dossier?limit=500', {}, 6000);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        dossierState.total = Number(data.total || 0);
+        dossierState.counts = data.counts || {};
+        dossierState.items = Array.isArray(data.items) ? data.items : [];
+      } catch (e) {
+        logConsole('NotebookLM Dossier laden via /api/dossier mislukt.', 'WARN');
+      }
+      renderDossierPills();
+      renderDossierItems();
+    }
+
+    function setDossierCategory(cat) {
+      dossierState.activeCategory = cat;
+      renderDossierPills();
+      renderDossierItems();
+    }
+
+    function toggleDossierImport(forceState) {
+      const panel = document.getElementById('dossier-import-panel');
+      if (!panel) return;
+      if (typeof forceState === 'boolean') {
+        panel.classList.toggle('hidden', !forceState);
+      } else {
+        panel.classList.toggle('hidden');
+      }
+    }
+
+    function handleDossierFileUpload(evt) {
+      const file = evt.target?.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const textarea = document.getElementById('dossier-import-text');
+        if (textarea) textarea.value = String(reader.result || '');
+        showToast(`Bestand "${file.name}" ingeladen — klik op Importeer naar PostgreSQL.`, 'info');
+      };
+      reader.readAsText(file);
+    }
+
+    async function submitDossierImport() {
+      const textarea = document.getElementById('dossier-import-text');
+      const fmtEl = document.getElementById('dossier-import-format');
+      const srcEl = document.getElementById('dossier-source-label');
+      const replaceEl = document.getElementById('dossier-replace-all');
+      const btn = document.getElementById('btn-dossier-submit');
+      const content = textarea ? textarea.value : '';
+      if (!content.trim()) {
+        showToast('Plak eerst JSON of Markdown uit NotebookLM.', 'error');
+        return;
+      }
+      if (replaceEl && replaceEl.checked && !confirm('Alle bestaande items in de PostgreSQL dossier-database vervangen?')) {
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetchWithTimeout('/api/dossier/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            content,
+            format: fmtEl ? fmtEl.value : 'auto',
+            source_label: srcEl && srcEl.value.trim() ? srcEl.value.trim() : 'NotebookLM',
+            replace_all: Boolean(replaceEl && replaceEl.checked)
+          })
+        }, 20000);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(body.detail || `HTTP ${res.status}`);
+        }
+        showToast(`Import geslaagd: ${body.inserted} nieuw, ${body.updated} bijgewerkt (totaal ${body.total}).`, 'success');
+        if (textarea) textarea.value = '';
+        if (replaceEl) replaceEl.checked = false;
+        toggleDossierImport(false);
+        await loadDossierFromServer();
+      } catch (err) {
+        showToast(`Import mislukt: ${err.message}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function deleteDossierItem(id) {
+      if (!confirm('Dit dossier-item uit PostgreSQL verwijderen?')) return;
+      try {
+        const res = await fetchWithTimeout(`/api/dossier/${encodeURIComponent(id)}`, { method: 'DELETE' }, 6000);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast('Dossier-item verwijderd.', 'info');
+        await loadDossierFromServer();
+      } catch (err) {
+        showToast(`Verwijderen mislukt: ${err.message}`, 'error');
+      }
+    }
+
+    function copyNotebookExportPrompt() {
+      copyTextToClipboard(NOTEBOOK_EXPORT_PROMPT, 'NotebookLM Export-Prompt gekopieerd! Plak deze in je NotebookLM-chat.');
+    }
+
+    function exportDossierJson() {
+      window.location.href = '/api/dossier/export';
+    }
+
+    function renderDossierPills() {
+      const badge = document.getElementById('nav-dossier-badge');
+      const totalPill = document.getElementById('dossier-total-pill');
+      if (badge) badge.textContent = String(dossierState.total);
+      if (totalPill) totalPill.textContent = `${dossierState.total} ITEMS`;
+
+      const container = document.getElementById('dossier-category-pills');
+      if (!container) return;
+      container.innerHTML = DOSSIER_CATEGORY_META.map(meta => {
+        const count = meta.key === 'ALL' ? dossierState.total : Number(dossierState.counts[meta.key] || 0);
+        const active = dossierState.activeCategory === meta.key;
+        const cls = active
+          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+          : 'bg-obsidian text-slate-400 border-borderSubtle hover:text-slate-200';
+        return `<button onclick="setDossierCategory('${meta.key}')" class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition ${cls}">${escapeHtml(meta.label)} <span class="font-mono opacity-80">(${count})</span></button>`;
+      }).join('');
+    }
+
+    function renderDossierItems() {
+      const container = document.getElementById('dossier-items-container');
+      if (!container) return;
+      const q = (document.getElementById('dossier-search')?.value || '').trim().toLowerCase();
+      const filtered = dossierState.items.filter(item => {
+        if (dossierState.activeCategory !== 'ALL' && item.category !== dossierState.activeCategory) return false;
+        if (!q) return true;
+        const hay = [
+          item.title,
+          item.summary,
+          item.body,
+          item.source_name,
+          item.event_date,
+          ...(Array.isArray(item.tags) ? item.tags : [])
+        ].join(' ').toLowerCase();
+        return hay.includes(q);
+      });
+
+      if (filtered.length === 0) {
+        const isEmptyDb = dossierState.total === 0;
+        container.innerHTML = `
+          <div class="col-span-full p-6 rounded-xl bg-surface border border-borderSubtle text-center space-y-3">
+            <p class="text-sm font-semibold text-white">${isEmptyDb ? 'Nog geen NotebookLM dossier-items in de database' : 'Geen dossier-items gevonden voor dit filter'}</p>
+            <p class="text-xs text-slate-400 max-w-xl mx-auto">
+              ${isEmptyDb ? 'Kopieer de NotebookLM Export-Prompt, draai hem in je NotebookLM-notebook en plak of upload het resultaat hier. Alle gegevens blijven veilig op je eigen VPS achter Google-login.' : 'Pas je zoekterm aan of kies "Alle" categorieën.'}
+            </p>
+            ${isEmptyDb ? `<div class="flex flex-wrap justify-center gap-2 pt-1">
+              <button onclick="copyNotebookExportPrompt()" class="px-3 py-1.5 rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-xs font-semibold">1. Kopieer Export-Prompt</button>
+              <button onclick="toggleDossierImport(true)" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">2. Plak / Upload Import</button>
+            </div>` : ''}
+          </div>`;
+        return;
+      }
+
+      container.innerHTML = filtered.map(item => {
+        const safeUrl = item.source_url && /^https?:\/\//i.test(item.source_url) ? item.source_url : '';
+        const tags = Array.isArray(item.tags) ? item.tags : [];
+        const hasBody = item.body && item.body.trim() && item.body.trim() !== (item.summary || '').trim();
+        return `
+          <article class="bg-surface border border-borderSubtle rounded-xl p-4 space-y-2.5 flex flex-col justify-between">
+            <div class="space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">${escapeHtml(item.category)}</span>
+                  <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">${escapeHtml(item.confidence || 'B2')}</span>
+                  ${item.event_date ? `<span class="text-[10px] font-mono text-slate-400">${escapeHtml(item.event_date)}</span>` : ''}
+                </div>
+                <button onclick="deleteDossierItem(${Number(item.id)})" class="text-[11px] font-mono text-slate-500 hover:text-rose-400 transition" title="Verwijder item">✕</button>
+              </div>
+              <h3 class="text-sm font-bold text-white leading-snug">
+                ${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="hover:text-cyan-300 underline decoration-slate-700">${escapeHtml(item.title)} ↗</a>` : escapeHtml(item.title)}
+              </h3>
+              ${item.summary ? `<p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(item.summary)}</p>` : ''}
+              ${hasBody ? `<details class="text-xs text-slate-400 bg-obsidian rounded-lg p-2.5 border border-borderSubtle"><summary class="cursor-pointer text-cyan-300 font-semibold select-none">Volledige details tonen</summary><div class="mt-2 whitespace-pre-wrap leading-relaxed">${escapeHtml(item.body)}</div></details>` : ''}
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-borderSubtle/60 text-[10px] font-mono text-slate-500">
+              <span>Bron: ${escapeHtml(item.source_name || 'NotebookLM')}</span>
+              <div class="flex flex-wrap items-center gap-1">
+                ${tags.slice(0, 5).map(t => `<span class="px-1.5 py-0.5 rounded bg-obsidian text-slate-400 border border-borderSubtle">#${escapeHtml(t)}</span>`).join('')}
+                <span class="opacity-60">${escapeHtml(String(item.content_hash || '').slice(0, 10))}</span>
+              </div>
+            </div>
+          </article>`;
+      }).join('');
+    }
+
     window.addEventListener('DOMContentLoaded', () => {
       updateClocks();
       setInterval(updateClocks, 1000);
       renderAll();
+      loadDossierFromServer();
     });
   </script>
 

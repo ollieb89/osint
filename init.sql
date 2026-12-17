@@ -27,6 +27,25 @@ CREATE TABLE IF NOT EXISTS check_runs (
     ran_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS dossier_items (
+    id SERIAL PRIMARY KEY,
+    category VARCHAR(40) NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    source_name TEXT NOT NULL DEFAULT '',
+    source_url TEXT,
+    event_date VARCHAR(40) NOT NULL DEFAULT '',
+    confidence VARCHAR(20) NOT NULL DEFAULT 'B2',
+    tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    content_hash VARCHAR(64) NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS dossier_items_category_idx ON dossier_items(category);
+
 INSERT INTO watchlist_vessels (imo, mmsi, name, flag, last_known_location) VALUES
 ('8812899', '630001325', 'RAPTOR', 'Guinee-Bissau', 'Dakar'),
 ('8807337', '667001801', 'SERVAL', 'Sierra Leone', 'Dakar'),

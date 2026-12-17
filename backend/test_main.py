@@ -97,3 +97,177 @@ def test_prod_compose_oauth_wall_constraints():
     assert 'OAUTH2_PROXY_API_ROUTES: "^/api/"' in content
     # Critical: setting EMAIL_DOMAINS=* bypasses strict allowlist
     assert "EMAIL_DOMAINS" not in content
+
+
+def test_nginx_client_max_body_size():
+    nginx_conf = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    assert "client_max_body_size 2m;" in nginx_conf
+
+
+def test_dossier_normalize_category():
+    import dossier
+
+    assert dossier.normalize_category("timeline") == "TIJDLIJN"
+    assert dossier.normalize_category("Tijdlijn") == "TIJDLIJN"
+    assert dossier.normalize_category("entiteiten") == "ENTITEIT"
+    assert dossier.normalize_category("persoon") == "ENTITEIT"
+    assert dossier.normalize_category("zaken") == "DOSSIER"
+    assert dossier.normalize_category("schepen") == "MARITIEM"
+    assert dossier.normalize_category("inlichtingengaten") == "GAT"
+    assert dossier.normalize_category("bewijskluis") == "BEWIJS"
+    assert dossier.normalize_category("bronnen") == "BRON"
+    assert dossier.normalize_category("onbekend") == "NOTITIE"
+    assert dossier.normalize_category(None) == "NOTITIE"
+
+
+def test_dossier_parse_json_and_fences_and_url_sanitize():
+    import dossier
+
+    fenced = """```json
+    {
+      "items": [
+        {
+          "category": "entities",
+          "title": "Voorbeeld Entiteit",
+          "summary": "Korte samenvatting",
+          "body": "Uitgebreide toelichting",
+          "source_name": "OpenBron",
+          "source_url": "javascript:alert(1)",
+          "event_date": "2026-12-17",
+          "confidence": "A1",
+          "tags": ["test", "opsec"]
+        },
+        {
+          "category": "timeline",
+          "title": "Gebeurtenis 1",
+          "source_url": "https://example.test/doc",
+          "event_date": "2026-12-16"
+        },
+        {
+          "category": "notes",
+          "title": ""
+        }
+      ]
+    }
+    ```"""
+    items = dossier.parse_notebook_payload(fenced, fmt="auto", default_source="NotebookLM")
+    assert len(items) == 2
+    assert items[0]["category"] == "ENTITEIT"
+    assert items[0]["source_url"] is None
+    assert items[0]["tags"] == ["test", "opsec"]
+    assert items[1]["category"] == "TIJDLIJN"
+    assert items[1]["source_url"] == "https://example.test/doc"
+    assert len(items[0]["content_hash"]) == 64
+
+    arr = '[{"category": "gap", "title": "Open vraag #1"}]'
+    arr_items = dossier.parse_notebook_payload(arr, fmt="json")
+    assert len(arr_items) == 1
+    assert arr_items[0]["category"] == "GAT"
+
+
+def test_dossier_parse_markdown_and_plain_fallback():
+    import dossier
+
+    md = """## Tijdlijn
+### Eerste waarneming
+Datum 2026-12-01 bij https://example.test/bericht #maritiem #check
+Extra regel detail.
+
+## Bronnen
+- Openbaar rapport https://example.test/rapport 2026-12-10 #bron
+- Tweede bron zonder link
+"""
+    items = dossier.parse_notebook_payload(md, fmt="markdown", default_source="NLM Export")
+    assert len(items) == 3
+    assert items[0]["category"] == "TIJDLIJN"
+    assert items[0]["title"] == "Eerste waarneming"
+    assert items[0]["event_date"] == "2026-12-01"
+    assert items[0]["source_url"] == "https://example.test/bericht"
+    assert "maritiem" in items[0]["tags"]
+    assert items[1]["category"] == "BRON"
+    assert items[1]["source_url"] == "https://example.test/rapport"
+    assert items[2]["category"] == "BRON"
+
+    plain = "Losse notitie uit het notebook zonder kopjes."
+    plain_items = dossier.parse_notebook_payload(plain, fmt="auto")
+    assert len(plain_items) == 1
+    assert plain_items[0]["category"] == "NOTITIE"
+
+
+def test_dossier_parse_validation_errors():
+    import pytest
+    import dossier
+
+    with pytest.raises(ValueError):
+        dossier.parse_notebook_payload("   ")
+    with pytest.raises(ValueError):
+        dossier.parse_notebook_payload("x" * 500_001)
+    with pytest.raises(ValueError):
+        dossier.parse_notebook_payload("{bad json", fmt="json")
+
+
+def test_dossier_endpoints_import_list_delete_export(monkeypatch):
+    fake_cur = MagicMock()
+    # import: two items (1 inserted, 1 updated), plus total count
+    fake_cur.fetchone.side_effect = [(True,), (False,), (2,)]
+    fake_conn = MagicMock()
+    fake_conn.cursor.return_value = fake_cur
+    monkeypatch.setattr(main, "get_conn", lambda: fake_conn)
+
+    client = TestClient(main.app)
+    resp = client.post(
+        "/api/dossier/import",
+        json={
+            "content": '[{"category":"BRON","title":"Bron A"},{"category":"GAT","title":"Gat B"}]',
+            "format": "json",
+            "source_label": "NotebookLM",
+            "replace_all": False,
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"inserted": 1, "updated": 1, "total": 2}
+    fake_conn.commit.assert_called_once()
+    fake_cur.close.assert_called_once()
+    fake_conn.close.assert_called_once()
+
+    # invalid empty payload -> 422
+    assert client.post("/api/dossier/import", json={"content": "   "}).status_code == 422
+
+    # GET /api/dossier
+    fake_cur2 = MagicMock()
+    fake_cur2.fetchall.side_effect = [
+        [{"category": "BRON", "cnt": 1}, {"category": "GAT", "cnt": 1}],
+        [{"id": 1, "category": "BRON", "title": "Bron A"}],
+    ]
+    fake_conn2 = MagicMock()
+    fake_conn2.cursor.return_value = fake_cur2
+    monkeypatch.setattr(main, "get_conn", lambda: fake_conn2)
+    list_resp = client.get("/api/dossier?category=bronnen&q=Bron")
+    assert list_resp.status_code == 200
+    body = list_resp.json()
+    assert body["total"] == 2
+    assert body["counts"] == {"BRON": 1, "GAT": 1}
+    assert len(body["items"]) == 1
+    fake_cur2.close.assert_called_once()
+    fake_conn2.close.assert_called_once()
+
+    # DELETE /api/dossier/{id}: 200 and 404
+    fake_cur3 = MagicMock()
+    fake_cur3.fetchone.side_effect = [{"id": 1}, None]
+    fake_conn3 = MagicMock()
+    fake_conn3.cursor.return_value = fake_cur3
+    monkeypatch.setattr(main, "get_conn", lambda: fake_conn3)
+    assert client.delete("/api/dossier/1").status_code == 200
+    assert client.delete("/api/dossier/999").status_code == 404
+
+    # GET /api/dossier/export
+    fake_cur4 = MagicMock()
+    fake_cur4.fetchall.return_value = [{"id": 1, "category": "BRON", "title": "Bron A"}]
+    fake_conn4 = MagicMock()
+    fake_conn4.cursor.return_value = fake_cur4
+    monkeypatch.setattr(main, "get_conn", lambda: fake_conn4)
+    exp_resp = client.get("/api/dossier/export")
+    assert exp_resp.status_code == 200
+    assert exp_resp.json()["count"] == 1
+    fake_cur4.close.assert_called_once()
+    fake_conn4.close.assert_called_once()
