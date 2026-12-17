@@ -2893,7 +2893,7 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
       if (btn) btn.disabled = true;
       showToast('Google Drive sync gestart...', 'info');
       try {
-        const res = await fetchWithTimeout(`/api/drive/sync?force=${force ? 'true' : 'false'}`, { method: 'POST' }, 60000);
+        const res = await fetchWithTimeout(`/api/drive/sync?force=${force ? 'true' : 'false'}`, { method: 'POST' }, 180000);
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
         const errCount = Array.isArray(data.errors) ? data.errors.length : 0;
@@ -2908,9 +2908,7 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
 
     function formatHighlightedSnippet(rawSnippet) {
       const escaped = escapeHtml(String(rawSnippet || ''));
-      return escaped
-        .replace(/&lt;&lt;/g, '<mark class="bg-amber-400/25 text-amber-200 px-0.5 rounded">')
-        .replace(/&gt;&gt;/g, '</mark>');
+      return escaped.replace(/&lt;&lt;([\s\S]*?)&gt;&gt;/g, '<mark class="bg-amber-400/25 text-amber-200 px-0.5 rounded">$1</mark>');
     }
 
     function renderDocPills() {
@@ -3014,14 +3012,28 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
         pre.textContent = text;
         return;
       }
-      const escapedText = escapeHtml(text);
-      const escapedNeedle = escapeHtml(needle).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (!escapedNeedle) {
-        pre.textContent = text;
-        return;
+      const escapedNeedle = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(escapedNeedle, 'gi');
+      const frag = document.createDocumentFragment();
+      let lastIdx = 0;
+      let match;
+      let count = 0;
+      while ((match = re.exec(text)) !== null) {
+        if (match.index > lastIdx) {
+          frag.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+        }
+        const mark = document.createElement('mark');
+        mark.className = 'bg-amber-400/30 text-amber-200 px-0.5 rounded';
+        mark.textContent = match[0];
+        frag.appendChild(mark);
+        lastIdx = match.index + match[0].length;
+        if (match[0].length === 0) re.lastIndex++;
+        if (++count >= 2000) break;
       }
-      const re = new RegExp(`(${escapedNeedle})`, 'gi');
-      pre.innerHTML = escapedText.replace(re, '<mark class="bg-amber-400/30 text-amber-200 px-0.5 rounded">$1</mark>');
+      if (lastIdx < text.length) {
+        frag.appendChild(document.createTextNode(text.slice(lastIdx)));
+      }
+      pre.replaceChildren(frag);
     }
 
     function copyCurrentDocText() {

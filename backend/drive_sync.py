@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import hashlib
 import html
 import io
+import logging
 import os
 import re
 from typing import Any
@@ -14,6 +15,8 @@ import httpx
 from pypdf import PdfReader
 
 import dossier
+
+logger = logging.getLogger(__name__)
 
 DRIVE_SCOPE = ["https://www.googleapis.com/auth/drive.readonly"]
 DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
@@ -42,11 +45,16 @@ _TEXT_EXTENSIONS = (
     ".yml",
     ".log",
 )
+_EXPLICIT_NOTE_SEGMENTS = {"notitie", "notities", "note", "notes"}
 
 
 def _clean_text(text: str) -> str:
     """Strip NUL bytes rejected by PostgreSQL TEXT and outer whitespace."""
     return text.replace("\x00", "").strip()
+
+
+def _sanitize_drive_id(raw_id: Any) -> str:
+    return re.sub(r"[^a-zA-Z0-9_-]", "", str(raw_id or ""))
 
 
 def extract_text_from_pdf(data: bytes) -> tuple[str, int]:
@@ -95,6 +103,9 @@ def category_from_folder_path(folder_path: str) -> str:
     if not folder_path or not folder_path.strip():
         return "BRON"
     for segment in folder_path.split("/"):
+        cleaned = re.sub(r"[^a-zA-Z\s/&-]", " ", segment).strip().lower()
+        if cleaned in _EXPLICIT_NOTE_SEGMENTS:
+            return "NOTITIE"
         cat = dossier.normalize_category(segment)
         if cat != "NOTITIE":
             return cat
@@ -137,7 +148,7 @@ def list_drive_files_recursive(
     client: httpx.Client, headers: dict[str, str], root_folder_id: str
 ) -> tuple[list[dict[str, Any]], bool]:
     """Walk Drive folder breadth-first up to MAX_DEPTH/MAX_FILES; returns (files, hit_limit)."""
-    clean_root = re.sub(r"[^a-zA-Z0-9_-]", "", root_folder_id)
+    clean_root = _sanitize_drive_id(root_folder_id)
     if not clean_root:
         raise ValueError("Ongeldige GDRIVE_FOLDER_ID.")
 
@@ -168,16 +179,18 @@ def list_drive_files_recursive(
                     continue
                 if mime == FOLDER_MIME:
                     if depth + 1 <= MAX_DEPTH:
-                        sub_name = str(entry.get("name") or "").strip()
-                        sub_path = f"{folder_path}/{sub_name}".strip("/")
-                        queue.append((entry["id"], sub_path, depth + 1))
+                        sub_id = _sanitize_drive_id(entry.get("id"))
+                        if sub_id:
+                            sub_name = _clean_text(str(entry.get("name") or ""))
+                            sub_path = f"{folder_path}/{sub_name}".strip("/")
+                            queue.append((sub_id, sub_path, depth + 1))
                     continue
-                item = dict(entry)
-                item["folder_path"] = folder_path
-                results.append(item)
                 if len(results) >= MAX_FILES:
                     hit_limit = True
                     return results, hit_limit
+                item = dict(entry)
+                item["folder_path"] = folder_path
+                results.append(item)
 
             page_token = payload.get("nextPageToken")
             if not page_token:
@@ -186,38 +199,35 @@ def list_drive_files_recursive(
     return results, hit_limit
 
 
-def _download_media(client: httpx.Client, headers: dict[str, str], file_id: str, declared_size: int) -> bytes:
+def _download_media(
+    client: httpx.Client, headers: dict[str, str], file_id: str, declared_size: int
+) -> bytes:
     if declared_size > MAX_FILE_BYTES:
         raise ValueError(f"Bestand groter dan limiet ({MAX_FILE_BYTES} bytes).")
-    resp = client.get(
-        f"{DRIVE_API_BASE}/files/{file_id}",
-        headers=headers,
-        params={"alt": "media", "supportsAllDrives": "true"},
-        timeout=60,
-    )
-    resp.raise_for_status()
-    if len(resp.content) > MAX_FILE_BYTES:
-        raise ValueError(f"Bestand groter dan limiet ({MAX_FILE_BYTES} bytes).")
-    return resp.content
+    clean_id = _sanitize_drive_id(file_id)
+    url = f"{DRIVE_API_BASE}/files/{clean_id}"
+    params = {"alt": "media", "supportsAllDrives": "true"}
+    with client.stream("GET", url, headers=headers, params=params, timeout=60) as resp:
+        resp.raise_for_status()
+        buf = bytearray()
+        for chunk in resp.iter_bytes():
+            buf.extend(chunk)
+            if len(buf) > MAX_FILE_BYTES:
+                raise ValueError(f"Bestand groter dan limiet ({MAX_FILE_BYTES} bytes).")
+        return bytes(buf)
 
 
 def _export_google_file(
     client: httpx.Client, headers: dict[str, str], file_id: str, export_mime: str
 ) -> bytes:
-    resp = client.get(
-        f"{DRIVE_API_BASE}/files/{file_id}/export",
-        headers=headers,
-        params={"mimeType": export_mime},
-        timeout=45,
-    )
+    clean_id = _sanitize_drive_id(file_id)
+    url = f"{DRIVE_API_BASE}/files/{clean_id}/export"
+    resp = client.get(url, headers=headers, params={"mimeType": export_mime}, timeout=45)
     if resp.status_code >= 400 and export_mime == "text/markdown":
-        resp = client.get(
-            f"{DRIVE_API_BASE}/files/{file_id}/export",
-            headers=headers,
-            params={"mimeType": "text/plain"},
-            timeout=45,
-        )
+        resp = client.get(url, headers=headers, params={"mimeType": "text/plain"}, timeout=45)
     resp.raise_for_status()
+    if len(resp.content) > MAX_FILE_BYTES:
+        raise ValueError(f"Geëxporteerd bestand groter dan limiet ({MAX_FILE_BYTES} bytes).")
     return resp.content
 
 
@@ -253,11 +263,11 @@ def fetch_file_text(
     if is_text_file(mime, name):
         data = _download_media(client, headers, file_id, declared_size)
         text = data.decode("utf-8", errors="replace")
-        if mime == "text/html" or name.lower().endswith((".html", ".htm")):
+        if mime.lower().startswith("text/html") or name.lower().endswith((".html", ".htm")):
             return extract_text_from_html(text), 0
         return _clean_text(text), 0
 
-    return f"[Binair bestand ({mime or 'onbekend'}) — open origineel in Google Drive]", 0
+    return f"[Binair bestand ({_clean_text(mime) or 'onbekend'}) — open origineel in Google Drive]", 0
 
 
 def sync_drive_to_db(
@@ -299,13 +309,14 @@ def sync_drive_to_db(
 
                 seen_ids: set[str] = set()
                 for meta in files:
-                    fid = str(meta["id"])
+                    fid = _clean_text(str(meta["id"]))
                     seen_ids.add(fid)
-                    name = str(meta.get("name") or "Naamloos")
-                    mime = str(meta.get("mimeType") or "")
-                    folder_path = str(meta.get("folder_path") or "")
+                    name = _clean_text(str(meta.get("name") or "Naamloos")) or "Naamloos"
+                    mime = _clean_text(str(meta.get("mimeType") or ""))
+                    folder_path = _clean_text(str(meta.get("folder_path") or ""))
                     category = category_from_folder_path(folder_path)
-                    link = dossier.sanitize_url(meta.get("webViewLink"))
+                    raw_link = dossier.sanitize_url(meta.get("webViewLink"))
+                    link = _clean_text(raw_link) if raw_link else None
                     size = int(meta.get("size") or 0)
                     mod_dt = _parse_iso_dt(meta.get("modifiedTime"))
 
@@ -316,7 +327,8 @@ def sync_drive_to_db(
                     try:
                         full_text, page_count = fetch_file_text(client, headers, meta)
                     except Exception as exc:
-                        errors.append(f"{name}: {exc}")
+                        logger.warning("Drive file sync failed for %s: %s", name, exc)
+                        errors.append(f"{name}: {type(exc).__name__}")
                         continue
 
                     sha = hashlib.sha256(full_text.encode("utf-8")).hexdigest()

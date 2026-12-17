@@ -336,11 +336,88 @@ def test_drive_text_extractors_and_folder_categories():
     assert drive_sync.category_from_folder_path("") == "BRON"
     assert drive_sync.category_from_folder_path("Tijdlijn/2026") == "TIJDLIJN"
     assert drive_sync.category_from_folder_path("Maritiem") == "MARITIEM"
+    assert drive_sync.category_from_folder_path("Notities") == "NOTITIE"
     assert drive_sync.category_from_folder_path("Overig/Map") == "BRON"
+    assert drive_sync._clean_text("abc\x00def ") == "abcdef"
+
+
+def test_list_drive_files_and_fetch_text(monkeypatch):
+    import drive_sync
+
+    class FakeResp:
+        def __init__(self, status_code=200, json_data=None, content=b""):
+            self.status_code = status_code
+            self._json = json_data or {}
+            self.content = content
+
+        def json(self):
+            return self._json
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def iter_bytes(self):
+            if self.content:
+                yield self.content
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class FakeClient:
+        def get(self, url, headers=None, params=None, timeout=20):
+            if url.endswith("/files"):
+                q = params["q"]
+                if "'root'" in q and not params.get("pageToken"):
+                    return FakeResp(json_data={
+                        "nextPageToken": "p2",
+                        "files": [
+                            {"id": "sub1", "name": "Tijdlijn", "mimeType": drive_sync.FOLDER_MIME},
+                            {"id": "sc1", "name": "Shortcut", "mimeType": drive_sync.SHORTCUT_MIME},
+                        ],
+                    })
+                if "'root'" in q and params.get("pageToken") == "p2":
+                    return FakeResp(json_data={"files": [
+                        {"id": "doc1", "name": "Nota", "mimeType": drive_sync.GDOC_MIME, "size": "0"}
+                    ]})
+                if "'sub1'" in q:
+                    return FakeResp(json_data={"files": [
+                        {"id": "sheet1", "name": "Tabel", "mimeType": drive_sync.GSHEET_MIME, "size": "0"}
+                    ]})
+            if url.endswith("/doc1/export"):
+                if params["mimeType"] == "text/markdown":
+                    return FakeResp(status_code=400)
+                return FakeResp(content=b"Platte tekst fallback")
+            if url.endswith("/sheet1/export"):
+                return FakeResp(content=b"col1,col2\n1,2")
+            return FakeResp(status_code=404)
+
+        def stream(self, method, url, headers=None, params=None, timeout=60):
+            if "oversized" in url:
+                return FakeResp(content=b"x" * (drive_sync.MAX_FILE_BYTES + 1))
+            return FakeResp(content=b"Hello\x00World")
+
+    client = FakeClient()
+    files, hit_limit = drive_sync.list_drive_files_recursive(client, {}, "root")
+    assert hit_limit is False
+    assert [(f["id"], f["folder_path"]) for f in files] == [("doc1", ""), ("sheet1", "Tijdlijn")]
+
+    txt_doc, _ = drive_sync.fetch_file_text(client, {}, files[0])
+    assert txt_doc == "Platte tekst fallback"
+    txt_sheet, _ = drive_sync.fetch_file_text(client, {}, files[1])
+    assert txt_sheet == "col1,col2\n1,2"
+    txt_bin, _ = drive_sync.fetch_file_text(client, {}, {"id": "bin1", "name": "img.png", "mimeType": "image/png", "size": "10"})
+    assert "Binair bestand" in txt_bin
+
+    import pytest
+    with pytest.raises(ValueError):
+        drive_sync._download_media(client, {}, "oversized", 0)
 
 
 def test_sync_drive_to_db_incremental_and_safe_cleanup(tmp_path, monkeypatch):
-    import json
     from datetime import datetime, timezone
     import drive_sync
 
@@ -401,8 +478,16 @@ def test_sync_drive_to_db_incremental_and_safe_cleanup(tmp_path, monkeypatch):
     fake_cur.close.assert_called_once()
     fake_conn.close.assert_called_once()
 
+    # When hit_limit=True or per-file errors occur, stale rows must NOT be deleted
+    monkeypatch.setattr(
+        drive_sync, "list_drive_files_recursive", lambda client, hdrs, fid: (fake_files, True)
+    )
+    res_lim = drive_sync.sync_drive_to_db(lambda: fake_conn, "folder123", str(sa_file), force=True)
+    assert res_lim["removed"] == 0
+    assert res_lim["synced"] == 2
 
-def test_drive_and_documents_endpoints(monkeypatch):
+
+def test_drive_and_documents_endpoints(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "GDRIVE_FOLDER_ID", "")
     monkeypatch.setattr(main, "GDRIVE_SERVICE_ACCOUNT_FILE", "/nonexistent/sa.json")
 
@@ -420,7 +505,33 @@ def test_drive_and_documents_endpoints(monkeypatch):
     # Sync returns 503 when unconfigured
     assert client.post("/api/drive/sync").status_code == 503
 
-    # GET /api/documents
+    # Configured sync: 200 success and sanitized 502 error
+    sa_file = tmp_path / "sa.json"
+    sa_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(main, "GDRIVE_FOLDER_ID", "folder123")
+    monkeypatch.setattr(main, "GDRIVE_SERVICE_ACCOUNT_FILE", str(sa_file))
+    monkeypatch.setattr(main.drive_sync, "sync_drive_to_db", lambda *a, **kw: {"status": "ok", "synced": 1})
+    assert client.post("/api/drive/sync").status_code == 200
+
+    def boom(*a, **kw):
+        raise RuntimeError("/secret/path leaked")
+
+    monkeypatch.setattr(main.drive_sync, "sync_drive_to_db", boom)
+    err_sync = client.post("/api/drive/sync")
+    assert err_sync.status_code == 502
+    assert "/secret/path" not in err_sync.json()["detail"]
+
+    # Lock contention -> 409
+    assert main.DRIVE_SYNC_LOCK.acquire(blocking=False)
+    try:
+        assert client.post("/api/drive/sync").status_code == 409
+    finally:
+        main.DRIVE_SYNC_LOCK.release()
+
+    # GET /api/documents bounds + success + error cleanup
+    assert client.get("/api/documents?limit=0").status_code == 422
+    assert client.get("/api/documents?limit=501").status_code == 422
+
     fake_cur2 = MagicMock()
     fake_cur2.fetchall.side_effect = [
         [{"category": "BRON", "cnt": 1}],

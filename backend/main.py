@@ -1,5 +1,7 @@
+import logging
 import os
 import json
+import threading
 import httpx
 import feedparser
 import psycopg2
@@ -14,6 +16,9 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 import dossier
 import drive_sync
+
+logger = logging.getLogger(__name__)
+DRIVE_SYNC_LOCK = threading.Lock()
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://osint:osintpass@db:5432/crimedesk")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
@@ -170,10 +175,14 @@ def cron_fetch_aviation():
 def cron_sync_drive():
     if not GDRIVE_FOLDER_ID or not os.path.isfile(GDRIVE_SERVICE_ACCOUNT_FILE):
         return
+    if not DRIVE_SYNC_LOCK.acquire(blocking=False):
+        return
     try:
         drive_sync.sync_drive_to_db(get_conn, GDRIVE_FOLDER_ID, GDRIVE_SERVICE_ACCOUNT_FILE, force=False)
     except Exception:
-        pass
+        logger.exception("Scheduled Google Drive sync failed")
+    finally:
+        DRIVE_SYNC_LOCK.release()
 
 
 scheduler = BackgroundScheduler()
@@ -505,12 +514,20 @@ def trigger_drive_sync(force: bool = False):
             status_code=503,
             detail="Google Drive sync is nog niet geconfigureerd (zet GDRIVE_FOLDER_ID en drive-sa.json).",
         )
+    if not DRIVE_SYNC_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Google Drive sync is al bezig.")
     try:
         return drive_sync.sync_drive_to_db(
             get_conn, GDRIVE_FOLDER_ID, GDRIVE_SERVICE_ACCOUNT_FILE, force=force
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Google Drive sync mislukt: {exc}") from exc
+        logger.exception("Manual Google Drive sync failed")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Google Drive sync mislukt ({type(exc).__name__}).",
+        ) from exc
+    finally:
+        DRIVE_SYNC_LOCK.release()
 
 
 @app.get("/api/documents")

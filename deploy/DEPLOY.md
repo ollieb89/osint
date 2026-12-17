@@ -74,7 +74,7 @@ To index every Google Doc, PDF, Sheet, Slide, DOCX, Markdown, and TXT file from 
    ```bash
    mkdir -p /docker/osint/secrets && chmod 700 /docker/osint/secrets
    # Upload the downloaded JSON key to /docker/osint/secrets/drive-sa.json
-   chmod 644 /docker/osint/secrets/drive-sa.json
+   chmod 600 /docker/osint/secrets/drive-sa.json
    # Set GDRIVE_FOLDER_ID=<folder_id> and GDRIVE_SERVICE_ACCOUNT_FILE=/run/secrets/drive-sa.json in /docker/osint/.env.prod
    cd /docker/osint && docker compose -f docker-compose.prod.yml --env-file .env.prod up -d api
    ```
