@@ -295,3 +295,266 @@ def test_dossier_endpoints_import_list_delete_export(monkeypatch):
     assert exp_resp.json()["count"] == 1
     fake_cur4.close.assert_called_once()
     fake_conn4.close.assert_called_once()
+
+
+def test_drive_text_extractors_and_folder_categories():
+    import io
+    from docx import Document
+    from pypdf import PdfWriter
+    import drive_sync
+
+    # PDF roundtrip (valid single-page empty PDF + page count)
+    buf_pdf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(buf_pdf)
+    txt_pdf, page_count = drive_sync.extract_text_from_pdf(buf_pdf.getvalue())
+    assert page_count == 1
+    assert isinstance(txt_pdf, str)
+
+    # DOCX roundtrip with paragraph and table
+    buf_docx = io.BytesIO()
+    doc = Document()
+    doc.add_paragraph("Eerste paragraaf dossier.")
+    tbl = doc.add_table(rows=1, cols=2)
+    tbl.rows[0].cells[0].text = "Schip"
+    tbl.rows[0].cells[1].text = "RAPTOR"
+    doc.save(buf_docx)
+    txt_docx = drive_sync.extract_text_from_docx(buf_docx.getvalue())
+    assert "Eerste paragraaf dossier." in txt_docx
+    assert "Schip | RAPTOR" in txt_docx
+
+    # HTML stripping
+    html_txt = drive_sync.extract_text_from_html(
+        "<html><head><style>body{}</style><script>alert(1)</script></head><body><h1>Titel</h1><p>Tekst &amp; feiten.</p></body></html>"
+    )
+    assert "alert" not in html_txt
+    assert "Titel" in html_txt
+    assert "Tekst & feiten." in html_txt
+
+    # Folder category mapping
+    assert drive_sync.category_from_folder_path("") == "BRON"
+    assert drive_sync.category_from_folder_path("Tijdlijn/2026") == "TIJDLIJN"
+    assert drive_sync.category_from_folder_path("Maritiem") == "MARITIEM"
+    assert drive_sync.category_from_folder_path("Notities") == "NOTITIE"
+    assert drive_sync.category_from_folder_path("Overig/Map") == "BRON"
+    assert drive_sync._clean_text("abc\x00def ") == "abcdef"
+
+
+def test_list_drive_files_and_fetch_text(monkeypatch):
+    import drive_sync
+
+    class FakeResp:
+        def __init__(self, status_code=200, json_data=None, content=b""):
+            self.status_code = status_code
+            self._json = json_data or {}
+            self.content = content
+
+        def json(self):
+            return self._json
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def iter_bytes(self):
+            if self.content:
+                yield self.content
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class FakeClient:
+        def get(self, url, headers=None, params=None, timeout=20):
+            if url.endswith("/files"):
+                q = params["q"]
+                if "'root'" in q and not params.get("pageToken"):
+                    return FakeResp(json_data={
+                        "nextPageToken": "p2",
+                        "files": [
+                            {"id": "sub1", "name": "Tijdlijn", "mimeType": drive_sync.FOLDER_MIME},
+                            {"id": "sc1", "name": "Shortcut", "mimeType": drive_sync.SHORTCUT_MIME},
+                        ],
+                    })
+                if "'root'" in q and params.get("pageToken") == "p2":
+                    return FakeResp(json_data={"files": [
+                        {"id": "doc1", "name": "Nota", "mimeType": drive_sync.GDOC_MIME, "size": "0"}
+                    ]})
+                if "'sub1'" in q:
+                    return FakeResp(json_data={"files": [
+                        {"id": "sheet1", "name": "Tabel", "mimeType": drive_sync.GSHEET_MIME, "size": "0"}
+                    ]})
+            if url.endswith("/doc1/export"):
+                if params["mimeType"] == "text/markdown":
+                    return FakeResp(status_code=400)
+                return FakeResp(content=b"Platte tekst fallback")
+            if url.endswith("/sheet1/export"):
+                return FakeResp(content=b"col1,col2\n1,2")
+            return FakeResp(status_code=404)
+
+        def stream(self, method, url, headers=None, params=None, timeout=60):
+            if "oversized" in url:
+                return FakeResp(content=b"x" * (drive_sync.MAX_FILE_BYTES + 1))
+            return FakeResp(content=b"Hello\x00World")
+
+    client = FakeClient()
+    files, hit_limit = drive_sync.list_drive_files_recursive(client, {}, "root")
+    assert hit_limit is False
+    assert [(f["id"], f["folder_path"]) for f in files] == [("doc1", ""), ("sheet1", "Tijdlijn")]
+
+    txt_doc, _ = drive_sync.fetch_file_text(client, {}, files[0])
+    assert txt_doc == "Platte tekst fallback"
+    txt_sheet, _ = drive_sync.fetch_file_text(client, {}, files[1])
+    assert txt_sheet == "col1,col2\n1,2"
+    txt_bin, _ = drive_sync.fetch_file_text(client, {}, {"id": "bin1", "name": "img.png", "mimeType": "image/png", "size": "10"})
+    assert "Binair bestand" in txt_bin
+
+    import pytest
+    with pytest.raises(ValueError):
+        drive_sync._download_media(client, {}, "oversized", 0)
+
+
+def test_sync_drive_to_db_incremental_and_safe_cleanup(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import drive_sync
+
+    sa_file = tmp_path / "sa.json"
+    sa_file.write_text('{"type": "service_account"}', encoding="utf-8")
+    monkeypatch.setattr(drive_sync, "get_access_token", lambda p: "fake-token")
+
+    fake_files = [
+        {
+            "id": "f_unchanged",
+            "name": "Ongewijzigd.txt",
+            "mimeType": "text/plain",
+            "folder_path": "",
+            "modifiedTime": "2026-12-17T10:00:00Z",
+            "size": "12",
+            "webViewLink": "https://drive.google.com/file/d/f_unchanged/view",
+        },
+        {
+            "id": "f_new",
+            "name": "Nieuw.md",
+            "mimeType": "text/markdown",
+            "folder_path": "Tijdlijn",
+            "modifiedTime": "2026-12-17T12:00:00Z",
+            "size": "24",
+            "webViewLink": "https://drive.google.com/file/d/f_new/view",
+        },
+    ]
+    monkeypatch.setattr(
+        drive_sync, "list_drive_files_recursive", lambda client, hdrs, fid: (fake_files, False)
+    )
+    fetched_ids = []
+
+    def fake_fetch(client, hdrs, meta):
+        fetched_ids.append(meta["id"])
+        return ("Inhoud van nieuw bestand", 0)
+
+    monkeypatch.setattr(drive_sync, "fetch_file_text", fake_fetch)
+
+    fake_cur = MagicMock()
+    fake_cur.fetchall.return_value = [
+        {
+            "drive_file_id": "f_unchanged",
+            "drive_modified_time": datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc),
+        },
+        {
+            "drive_file_id": "f_removed",
+            "drive_modified_time": datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc),
+        },
+    ]
+    fake_cur.fetchone.return_value = {"total": 2}
+    fake_conn = MagicMock()
+    fake_conn.cursor.return_value = fake_cur
+
+    res = drive_sync.sync_drive_to_db(lambda: fake_conn, "folder123", str(sa_file), force=False)
+    assert res == {"status": "ok", "synced": 1, "unchanged": 1, "removed": 1, "errors": [], "total": 2}
+    assert fetched_ids == ["f_new"]
+    fake_conn.commit.assert_called_once()
+    fake_cur.close.assert_called_once()
+    fake_conn.close.assert_called_once()
+
+    # When hit_limit=True or per-file errors occur, stale rows must NOT be deleted
+    monkeypatch.setattr(
+        drive_sync, "list_drive_files_recursive", lambda client, hdrs, fid: (fake_files, True)
+    )
+    res_lim = drive_sync.sync_drive_to_db(lambda: fake_conn, "folder123", str(sa_file), force=True)
+    assert res_lim["removed"] == 0
+    assert res_lim["synced"] == 2
+
+
+def test_drive_and_documents_endpoints(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "GDRIVE_FOLDER_ID", "")
+    monkeypatch.setattr(main, "GDRIVE_SERVICE_ACCOUNT_FILE", "/nonexistent/sa.json")
+
+    fake_cur = MagicMock()
+    fake_cur.fetchone.return_value = {"doc_count": 0, "total_chars": 0, "last_synced_at": None}
+    fake_conn = MagicMock()
+    fake_conn.cursor.return_value = fake_cur
+    monkeypatch.setattr(main, "get_conn", lambda: fake_conn)
+
+    client = TestClient(main.app)
+    st = client.get("/api/drive/status")
+    assert st.status_code == 200
+    assert st.json()["configured"] is False
+
+    # Sync returns 503 when unconfigured
+    assert client.post("/api/drive/sync").status_code == 503
+
+    # Configured sync: 200 success and sanitized 502 error
+    sa_file = tmp_path / "sa.json"
+    sa_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(main, "GDRIVE_FOLDER_ID", "folder123")
+    monkeypatch.setattr(main, "GDRIVE_SERVICE_ACCOUNT_FILE", str(sa_file))
+    monkeypatch.setattr(main.drive_sync, "sync_drive_to_db", lambda *a, **kw: {"status": "ok", "synced": 1})
+    assert client.post("/api/drive/sync").status_code == 200
+
+    def boom(*a, **kw):
+        raise RuntimeError("/secret/path leaked")
+
+    monkeypatch.setattr(main.drive_sync, "sync_drive_to_db", boom)
+    err_sync = client.post("/api/drive/sync")
+    assert err_sync.status_code == 502
+    assert "/secret/path" not in err_sync.json()["detail"]
+
+    # Lock contention -> 409
+    assert main.DRIVE_SYNC_LOCK.acquire(blocking=False)
+    try:
+        assert client.post("/api/drive/sync").status_code == 409
+    finally:
+        main.DRIVE_SYNC_LOCK.release()
+
+    # GET /api/documents bounds + success + error cleanup
+    assert client.get("/api/documents?limit=0").status_code == 422
+    assert client.get("/api/documents?limit=501").status_code == 422
+
+    fake_cur2 = MagicMock()
+    fake_cur2.fetchall.side_effect = [
+        [{"category": "BRON", "cnt": 1}],
+        [{"id": 1, "name": "Rapport.pdf", "category": "BRON", "snippet": "Tekst <<hit>>"}],
+    ]
+    fake_conn2 = MagicMock()
+    fake_conn2.cursor.return_value = fake_cur2
+    monkeypatch.setattr(main, "get_conn", lambda: fake_conn2)
+    docs_resp = client.get("/api/documents?category=bronnen&q=hit")
+    assert docs_resp.status_code == 200
+    assert docs_resp.json()["total"] == 1
+    assert len(docs_resp.json()["documents"]) == 1
+    fake_cur2.close.assert_called_once()
+    fake_conn2.close.assert_called_once()
+
+    # GET /api/documents/{id}: 200 and 404
+    fake_cur3 = MagicMock()
+    fake_cur3.fetchone.side_effect = [
+        {"id": 1, "name": "Rapport.pdf", "full_text": "Volledige tekst"},
+        None,
+    ]
+    fake_conn3 = MagicMock()
+    fake_conn3.cursor.return_value = fake_cur3
+    monkeypatch.setattr(main, "get_conn", lambda: fake_conn3)
+    assert client.get("/api/documents/1").status_code == 200
+    assert client.get("/api/documents/999").status_code == 404

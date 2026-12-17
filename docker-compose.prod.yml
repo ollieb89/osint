@@ -28,6 +28,10 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-https://osint.pivotcrew.io}
+      GDRIVE_FOLDER_ID: ${GDRIVE_FOLDER_ID:-}
+      GDRIVE_SERVICE_ACCOUNT_FILE: ${GDRIVE_SERVICE_ACCOUNT_FILE:-/run/secrets/drive-sa.json}
+    volumes:
+      - ./secrets:/run/secrets:ro
     labels:
       - traefik.enable=false
 
