@@ -4,7 +4,7 @@ import httpx
 import feedparser
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -12,8 +12,23 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://osint:osintpass@db:5432/c
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
+DEFAULT_CORS_ORIGINS = ["http://localhost:8088", "http://127.0.0.1:8088"]
+
+
+def parse_cors_origins(raw: str | None) -> list[str]:
+    if not raw or not raw.strip():
+        return list(DEFAULT_CORS_ORIGINS)
+    origins = [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip().rstrip("/")]
+    return origins or list(DEFAULT_CORS_ORIGINS)
+
+
 app = FastAPI(title="Nederlandse CrimeDesk API v4.5")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=parse_cors_origins(os.getenv("CORS_ORIGINS")),
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+)
 
 def get_conn():
     return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
@@ -127,15 +142,19 @@ def cron_fetch_aviation():
             data = r.json()
             states = data.get("states") or []
             conn = get_conn()
-            cur = conn.cursor()
-            cur.execute(
-                """INSERT INTO osint_events (source, category, title, raw_payload, severity)
-                   VALUES (%s, %s, %s, %s, %s)""",
-                ("OPENSKY", "AVIATION", f"Corridor scan: {len(states)} toestellen actief", json.dumps({"count": len(states)}), "GROEN"),
-            )
-            conn.commit()
-            cur.close()
-            conn.close()
+            try:
+                cur = conn.cursor()
+                try:
+                    cur.execute(
+                        """INSERT INTO osint_events (source, category, title, raw_payload, severity)
+                           VALUES (%s, %s, %s, %s, %s)""",
+                        ("OPENSKY", "AVIATION", f"Corridor scan: {len(states)} toestellen actief", json.dumps({"count": len(states)}), "GROEN"),
+                    )
+                    conn.commit()
+                finally:
+                    cur.close()
+            finally:
+                conn.close()
     except Exception:
         pass
 
@@ -150,9 +169,11 @@ def startup_event():
         conn = get_conn()
         try:
             cur = conn.cursor()
-            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
-            conn.commit()
-            cur.close()
+            try:
+                cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
+                conn.commit()
+            finally:
+                cur.close()
         finally:
             conn.close()
     except Exception:
@@ -166,22 +187,28 @@ def health():
 @app.get("/api/vessels")
 def get_vessels():
     conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM watchlist_vessels ORDER BY name")
-    rows = cur.fetchall()
-    cur.close()
-    conn.close()
-    return rows
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT * FROM watchlist_vessels ORDER BY name")
+            return cur.fetchall()
+        finally:
+            cur.close()
+    finally:
+        conn.close()
 
 @app.get("/api/events")
-def get_events(limit: int = 50):
+def get_events(limit: int = Query(50, ge=1, le=200)):
     conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM osint_events ORDER BY created_at DESC LIMIT %s", (limit,))
-    rows = cur.fetchall()
-    cur.close()
-    conn.close()
-    return rows
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT * FROM osint_events ORDER BY created_at DESC LIMIT %s", (limit,))
+            return cur.fetchall()
+        finally:
+            cur.close()
+    finally:
+        conn.close()
 
 @app.post("/api/run-check")
 def manual_check():
