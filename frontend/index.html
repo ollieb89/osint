@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="nl" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nederlandse CrimeDesk — OSINT Command Center v4.0</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            slatebg: '#0b0f19',
+            panel: '#111827',
+            borderdark: '#1f2937'
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { background-color: #0b0f19; color: #e5e7eb; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0b0f19; }
+    ::-webkit-scrollbar-thumb { background: #374151; border-radius: 3px; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Header -->
+  <header class="border-b border-gray-800 bg-[#111827]/95 sticky top-0 z-30 backdrop-blur">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse" id="health-dot"></div>
+        <div>
+          <h1 class="text-base sm:text-lg font-bold tracking-tight text-white">
+            NEDERLANDSE CRIMEDESK <span class="text-xs font-normal text-sky-400 mono ml-1">v4.0 LIVE DB</span>
+          </h1>
+          <p class="text-xs text-gray-400">OSINT Command Center — Server-side PostgreSQL &amp; Cron Engine</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <!-- Stoplicht Badge -->
+        <div id="stoplicht-badge" class="px-3 py-1.5 rounded-md text-xs font-bold mono border border-emerald-500/40 bg-emerald-500/10 text-emerald-400">
+          STOPLICHT: GROEN
+        </div>
+
+        <!-- Auto Refresh Toggle -->
+        <label class="flex items-center gap-1.5 text-xs text-gray-300 bg-gray-900 border border-gray-700 px-2.5 py-1.5 rounded-md cursor-pointer select-none">
+          <input type="checkbox" id="auto-refresh" checked class="accent-sky-500" />
+          Auto-sync (60s)
+        </label>
+
+        <!-- Test API -->
+        <button onclick="checkHealth()" class="px-3 py-1.5 rounded-md text-xs font-medium bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 transition">
+          🔍 Test API
+        </button>
+
+        <!-- Run Check Now -->
+        <button id="btn-run-check" onclick="runManualCheck()" class="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition flex items-center gap-1.5">
+          <span id="run-spinner" class="hidden w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+          <span>▶ Draai OSINT-Check</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="max-w-7xl w-full mx-auto px-4 py-6 flex-1 space-y-6">
+
+    <!-- KPI Row -->
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="bg-[#111827] border border-gray-800 rounded-lg p-4">
+        <div class="text-xs text-gray-400 uppercase tracking-wider">Backend Status</div>
+        <div id="kpi-health" class="text-lg font-bold text-emerald-400 mt-1 mono">VERBINDEN...</div>
+        <div id="kpi-latency" class="text-xs text-gray-500 mt-1 mono">Latency: -- ms</div>
+      </div>
+
+      <div class="bg-[#111827] border border-gray-800 rounded-lg p-4">
+        <div class="text-xs text-gray-400 uppercase tracking-wider">Watchlist Schepen</div>
+        <div id="kpi-vessels" class="text-2xl font-bold text-white mt-1 mono">0</div>
+        <div class="text-xs text-gray-500 mt-1">Actieve IMO-targets</div>
+      </div>
+
+      <div class="bg-[#111827] border border-gray-800 rounded-lg p-4">
+        <div class="text-xs text-gray-400 uppercase tracking-wider">Opgeslagen Events</div>
+        <div id="kpi-events" class="text-2xl font-bold text-sky-400 mt-1 mono">0</div>
+        <div id="kpi-last-sync" class="text-xs text-gray-500 mt-1 mono">Sync: --:--:--</div>
+      </div>
+
+      <div class="bg-[#111827] border border-gray-800 rounded-lg p-4">
+        <div class="text-xs text-gray-400 uppercase tracking-wider">ORANJE / ROOD Alerts</div>
+        <div id="kpi-alerts" class="text-2xl font-bold text-amber-400 mt-1 mono">0</div>
+        <div class="text-xs text-gray-500 mt-1">Verhoogde aandacht</div>
+      </div>
+    </section>
+
+    <!-- Main 2-Column Grid -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+      <!-- Left: Live Intelligence Feed (7 cols) -->
+      <section class="lg:col-span-7 bg-[#111827] border border-gray-800 rounded-lg flex flex-col">
+        <div class="p-4 border-b border-gray-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-bold text-white uppercase tracking-wider">Live Intelligence Feed</h2>
+            <p class="text-xs text-gray-400">Automatisch gevoed vanuit PostgreSQL (<span class="mono">/api/events</span>)</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5 text-xs">
+            <select id="filter-category" onchange="renderEvents()" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-gray-200">
+              <option value="ALL">Alle categorieën</option>
+              <option value="NEWS">Nieuws / RSS</option>
+              <option value="AVIATION">Luchtvaart</option>
+              <option value="VESSEL">Maritiem</option>
+              <option value="LEGAL">Justitie</option>
+            </select>
+            <select id="filter-severity" onchange="renderEvents()" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-gray-200">
+              <option value="ALL">Alle statussen</option>
+              <option value="ROOD">ROOD</option>
+              <option value="ORANJE">ORANJE</option>
+              <option value="GROEN">GROEN</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="events-list" class="divide-y divide-gray-800/80 max-h-[580px] overflow-y-auto">
+          <div class="p-6 text-center text-xs text-gray-500 mono">Gegevens laden van /api/events...</div>
+        </div>
+      </section>
+
+      <!-- Right: Maritime Watchlist & Escalation Protocol (5 cols) -->
+      <div class="lg:col-span-5 space-y-6">
+
+        <!-- Maritime Watchlist -->
+        <section class="bg-[#111827] border border-gray-800 rounded-lg overflow-hidden">
+          <div class="p-4 border-b border-gray-800 flex items-center justify-between">
+            <div>
+              <h2 class="text-sm font-bold text-white uppercase tracking-wider">Maritieme Watchlist</h2>
+              <p class="text-xs text-gray-400">Live uit database (<span class="mono">/api/vessels</span>)</p>
+            </div>
+            <button onclick="loadVessels()" class="text-xs text-sky-400 hover:text-sky-300 mono">↻ Ververs</button>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-gray-900/70 text-gray-400 uppercase mono text-[11px]">
+                <tr>
+                  <th class="px-3 py-2.5">Schip / IMO</th>
+                  <th class="px-3 py-2.5">Vlag &amp; Locatie</th>
+                  <th class="px-3 py-2.5 text-right">AIS Pivot</th>
+                </tr>
+              </thead>
+              <tbody id="vessels-tbody" class="divide-y divide-gray-800">
+                <tr>
+                  <td colspan="3" class="px-4 py-6 text-center text-gray-500 mono">Watchlist laden...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Escalation & Tip Protocol -->
+        <section class="bg-[#111827] border border-red-900/40 rounded-lg p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-bold text-red-400 uppercase tracking-wider">Meldingsprotocol (Status ROOD)</h2>
+            <span class="text-[11px] mono px-2 py-0.5 rounded bg-red-500/10 text-red-400 border border-red-500/30">AFGESCHERMD</span>
+          </div>
+          <p class="text-xs text-gray-300 leading-relaxed">
+            Alleen bij een concreet, recent en verifieerbaar spoor buiten Sierra Leone (exacte datum, locatie, vlucht/vaartuig of alias). Deel een ROOD-signaal nooit publiekelijk.
+          </p>
+          <div class="bg-gray-950 border border-gray-800 rounded p-3 text-xs mono space-y-1">
+            <div><span class="text-gray-500">E-mail:</span> <span class="text-white select-all">tips-jos@politie.nl</span></div>
+            <div><span class="text-gray-500">Tel:</span> <span class="text-white select-all">+31 (0) 6 38 88 44 93</span></div>
+            <div class="pt-1 text-[11px] text-gray-400">Format: Wie | Wat &amp; Wanneer (UTC) | Waar | Bewijs (URL/IMO/Tail) | Eigen contact</div>
+          </div>
+        </section>
+
+      </div>
+    </div>
+
+    <!-- Diagnostics Console -->
+    <section class="bg-[#111827] border border-gray-800 rounded-lg">
+      <div class="px-4 py-2.5 border-b border-gray-800 flex items-center justify-between">
+        <h3 class="text-xs font-bold text-gray-300 uppercase tracking-wider mono">Backend Diagnostiek &amp; Activiteitenlog</h3>
+        <button onclick="clearLogs()" class="text-[11px] text-gray-500 hover:text-gray-300 mono">Wissen</button>
+      </div>
+      <div id="console-log" class="p-3 bg-gray-950 font-mono text-xs text-gray-400 h-32 overflow-y-auto space-y-1"></div>
+    </section>
+
+  </main>
+
+  <script>
+    let allEvents = [];
+    let allVessels = [];
+    let refreshTimer = null;
+
+    function logMsg(msg, type = 'info') {
+      const box = document.getElementById('console-log');
+      const time = new Date().toLocaleTimeString('nl-NL', { hour12: false });
+      const color = type === 'error' ? 'text-red-400' : type === 'ok' ? 'text-emerald-400' : type === 'warn' ? 'text-amber-400' : 'text-gray-400';
+      const line = document.createElement('div');
+      line.className = color;
+      line.textContent = `[${time}] ${msg}`;
+      box.prepend(line);
+    }
+
+    function clearLogs() {
+      document.getElementById('console-log').innerHTML = '';
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function formatDate(iso) {
+      if (!iso) return '-';
+      const d = new Date(iso);
+      return d.toLocaleString('nl-NL', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+    }
+
+    function severityStyle(sev) {
+      if (sev === 'ROOD') return 'bg-red-500/15 text-red-400 border-red-500/40';
+      if (sev === 'ORANJE') return 'bg-amber-500/15 text-amber-400 border-amber-500/40';
+      return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40';
+    }
+
+    async function checkHealth() {
+      const start = performance.now();
+      const dot = document.getElementById('health-dot');
+      const kpi = document.getElementById('kpi-health');
+      const lat = document.getElementById('kpi-latency');
+      try {
+        const res = await fetch('/api/health');
+        const ms = Math.round(performance.now() - start);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        dot.className = 'w-3 h-3 rounded-full bg-emerald-500 animate-pulse';
+        kpi.textContent = (data.status || 'ONLINE').toUpperCase();
+        kpi.className = 'text-lg font-bold text-emerald-400 mt-1 mono';
+        lat.textContent = `Latency: ${ms} ms`;
+        logMsg(`API health OK (${ms} ms)`, 'ok');
+      } catch (err) {
+        dot.className = 'w-3 h-3 rounded-full bg-red-500';
+        kpi.textContent = 'OFFLINE';
+        kpi.className = 'text-lg font-bold text-red-400 mt-1 mono';
+        lat.textContent = 'Geen verbinding met /api/health';
+        logMsg(`API fout: ${err.message}`, 'error');
+      }
+    }
+
+    async function loadVessels() {
+      try {
+        const res = await fetch('/api/vessels');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        allVessels = await res.json();
+        document.getElementById('kpi-vessels').textContent = allVessels.length;
+        renderVessels();
+        logMsg(`Watchlist geladen (${allVessels.length} schepen)`, 'ok');
+      } catch (err) {
+        logMsg(`Fout bij laden watchlist: ${err.message}`, 'error');
+      }
+    }
+
+    function renderVessels() {
+      const tbody = document.getElementById('vessels-tbody');
+      if (!allVessels.length) {
+        tbody.innerHTML = '<tr><td colspan="3" class="px-4 py-6 text-center text-gray-500 mono">Geen schepen in database.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = allVessels.map(v => `
+        <tr class="hover:bg-gray-800/40 transition">
+          <td class="px-3 py-2.5">
+            <div class="font-bold text-white">${escapeHtml(v.name)}</div>
+            <div class="text-[11px] text-gray-400 mono">IMO ${escapeHtml(v.imo)}${v.mmsi ? ' · MMSI ' + escapeHtml(v.mmsi) : ''}</div>
+          </td>
+          <td class="px-3 py-2.5">
+            <div class="text-gray-200">${escapeHtml(v.flag || '-')}</div>
+            <div class="text-[11px] text-gray-400">${escapeHtml(v.last_known_location || '-')}</div>
+          </td>
+          <td class="px-3 py-2.5 text-right whitespace-nowrap">
+            <a href="https://www.vesselfinder.com/vessels/details/${encodeURIComponent(v.imo)}" target="_blank" rel="noopener noreferrer"
+               class="inline-block px-2 py-1 rounded bg-gray-800 hover:bg-sky-700 text-sky-300 hover:text-white mono text-[11px] transition">
+              VF ↗
+            </a>
+            <a href="https://www.marinetraffic.com/en/ais/details/ships/imo:${encodeURIComponent(v.imo)}" target="_blank" rel="noopener noreferrer"
+               class="inline-block px-2 py-1 rounded bg-gray-800 hover:bg-sky-700 text-sky-300 hover:text-white mono text-[11px] transition ml-1">
+              MT ↗
+            </a>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    async function loadEvents() {
+      try {
+        const res = await fetch('/api/events?limit=100');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        allEvents = await res.json();
+        document.getElementById('kpi-events').textContent = allEvents.length;
+        document.getElementById('kpi-last-sync').textContent = 'Sync: ' + new Date().toLocaleTimeString('nl-NL', { hour12: false });
+
+        const alerts = allEvents.filter(e => e.severity === 'ORANJE' || e.severity === 'ROOD');
+        document.getElementById('kpi-alerts').textContent = alerts.length;
+
+        updateStoplicht(allEvents);
+        renderEvents();
+        logMsg(`Events gesynchroniseerd (${allEvents.length} records)`, 'ok');
+      } catch (err) {
+        logMsg(`Fout bij laden events: ${err.message}`, 'error');
+      }
+    }
+
+    function updateStoplicht(events) {
+      const badge = document.getElementById('stoplicht-badge');
+      const hasRed = events.some(e => e.severity === 'ROOD');
+      const hasOrange = events.some(e => e.severity === 'ORANJE');
+
+      if (hasRed) {
+        badge.textContent = 'STOPLICHT: ROOD';
+        badge.className = 'px-3 py-1.5 rounded-md text-xs font-bold mono border border-red-500/50 bg-red-500/20 text-red-400 animate-pulse';
+      } else if (hasOrange) {
+        badge.textContent = 'STOPLICHT: ORANJE';
+        badge.className = 'px-3 py-1.5 rounded-md text-xs font-bold mono border border-amber-500/50 bg-amber-500/15 text-amber-400';
+      } else {
+        badge.textContent = 'STOPLICHT: GROEN';
+        badge.className = 'px-3 py-1.5 rounded-md text-xs font-bold mono border border-emerald-500/40 bg-emerald-500/10 text-emerald-400';
+      }
+    }
+
+    function renderEvents() {
+      const cat = document.getElementById('filter-category').value;
+      const sev = document.getElementById('filter-severity').value;
+      const container = document.getElementById('events-list');
+
+      const filtered = allEvents.filter(e => {
+        if (cat !== 'ALL' && e.category !== cat) return false;
+        if (sev !== 'ALL' && e.severity !== sev) return false;
+        return true;
+      });
+
+      if (!filtered.length) {
+        container.innerHTML = '<div class="p-6 text-center text-xs text-gray-500 mono">Geen meldingen gevonden voor deze filters. Klik op "▶ Draai OSINT-Check" om de eerste ronde te starten.</div>';
+        return;
+      }
+
+      container.innerHTML = filtered.map(e => `
+        <article class="p-4 hover:bg-gray-800/30 transition">
+          <div class="flex items-start justify-between gap-3">
+            <div class="space-y-1 min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px] mono">
+                <span class="px-1.5 py-0.5 rounded border ${severityStyle(e.severity)} font-semibold">${escapeHtml(e.severity)}</span>
+                <span class="px-1.5 py-0.5 rounded bg-gray-800 text-sky-300">${escapeHtml(e.source)}</span>
+                <span class="px-1.5 py-0.5 rounded bg-gray-800 text-gray-300">${escapeHtml(e.category)}</span>
+                <span class="text-gray-500">${formatDate(e.created_at)}</span>
+              </div>
+              <h3 class="text-sm font-medium text-gray-100 leading-snug">
+                ${e.url
+                  ? `<a href="${escapeHtml(e.url)}" target="_blank" rel="noopener noreferrer" class="hover:text-sky-400 underline decoration-gray-700 underline-offset-2">${escapeHtml(e.title)} ↗</a>`
+                  : escapeHtml(e.title)
+                }
+              </h3>
+            </div>
+          </div>
+        </article>
+      `).join('');
+    }
+
+    async function runManualCheck() {
+      const btn = document.getElementById('btn-run-check');
+      const spinner = document.getElementById('run-spinner');
+      btn.disabled = true;
+      btn.classList.add('opacity-70');
+      spinner.classList.remove('hidden');
+      logMsg('Handmatige OSINT-check gestart op server (/api/run-check)...', 'warn');
+
+      try {
+        const res = await fetch('/api/run-check', { method: 'POST' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        logMsg('OSINT-check voltooid. Dashboard wordt bijgewerkt...', 'ok');
+        await Promise.all([loadEvents(), loadVessels()]);
+      } catch (err) {
+        logMsg(`Fout tijdens handmatige check: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove('opacity-70');
+        spinner.classList.add('hidden');
+      }
+    }
+
+    function setupAutoRefresh() {
+      if (refreshTimer) clearInterval(refreshTimer);
+      refreshTimer = setInterval(() => {
+        if (document.getElementById('auto-refresh').checked) {
+          loadEvents();
+          loadVessels();
+        }
+      }, 60000);
+    }
+
+    window.addEventListener('DOMContentLoaded', async () => {
+      logMsg('OSINT Command Center v4.0 gestart');
+      await checkHealth();
+      await Promise.all([loadVessels(), loadEvents()]);
+      setupAutoRefresh();
+    });
+  </script>
+</body>
+</html>
