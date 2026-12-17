@@ -12,7 +12,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://osint:osintpass@db:5432/c
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
-app = FastAPI(title="Nederlandse CrimeDesk API")
+app = FastAPI(title="Nederlandse CrimeDesk API v4.5")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 def get_conn():
@@ -30,40 +30,94 @@ def send_alert(message: str):
     except Exception:
         pass
 
+ORANJE_KEYWORDS = ["arrest", "gearresteerd", "aanhouding", "arrested", "vlucht", "uitlevering",
+                   "liberia", "ghana", "bissau", "tema", "duazon"]
+
+def classify(title: str) -> str:
+    t = (title or "").lower()
+    return "ORANJE" if any(k in t for k in ORANJE_KEYWORDS) else "GROEN"
+
+def insert_event(cur, source: str, title, url, alerts: list) -> bool:
+    """Insert a NEWS event; returns True if new. Alerts are queued and sent after commit."""
+    if not url or not title:
+        return False
+    severity = classify(title)
+    cur.execute(
+        """INSERT INTO osint_events (source, category, title, url, severity)
+           SELECT %s, %s, %s, %s, %s
+           WHERE NOT EXISTS (SELECT 1 FROM osint_events WHERE url = %s)
+           ON CONFLICT DO NOTHING
+           RETURNING id""",
+        (source, "NEWS", title, url, severity, url),
+    )
+    if cur.fetchone() is None:
+        return False
+    if severity in ("ORANJE", "ROOD"):
+        alerts.append(f"[{severity}] Nieuwe OSINT-hit:\n{title}\n{url}")
+    return True
+
 def cron_fetch_news():
     queries = [
         "Jos Leijdekkers",
         "Bolle Jos Sierra Leone",
         "Maada Bio Leijdekkers",
-        "Arconian cocaine"
+        "Arconian cocaine",
+        "Tema Port cocaine",
+        "Duazon Liberia",
+        "Sierra Leone Bio Adebayor",
     ]
-    conn = get_conn()
-    cur = conn.cursor()
     new_hits = 0
+    alerts = []
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            for q in queries:
+                rss_url = f"https://news.google.com/rss/search?q={q.replace(' ', '+')}&hl=nl&gl=NL&ceid=NL:nl"
+                feed = feedparser.parse(rss_url)
+                for entry in feed.entries[:5]:
+                    if insert_event(cur, "RSS", getattr(entry, "title", None), getattr(entry, "link", None), alerts):
+                        new_hits += 1
+            cur.execute(
+                "INSERT INTO check_runs (trigger_type, stoplicht_status, summary) VALUES (%s, %s, %s)",
+                ("CRON", "GROEN", f"RSS-ronde voltooid: {new_hits} nieuwe berichten."),
+            )
+            conn.commit()
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+    for a in alerts:
+        send_alert(a)
 
-    for q in queries:
-        rss_url = f"https://news.google.com/rss/search?q={q.replace(' ', '+')}&hl=nl&gl=NL&ceid=NL:nl"
-        feed = feedparser.parse(rss_url)
-        for entry in feed.entries[:5]:
-            cur.execute("SELECT 1 FROM osint_events WHERE url = %s", (entry.link,))
-            if not cur.fetchone():
-                severity = "ORANJE" if any(k in entry.title.lower() for k in ["arrest", "gearresteerd", "vlucht", "uitlevering", "liberia", "ghana", "bissau"]) else "GROEN"
-                cur.execute(
-                    """INSERT INTO osint_events (source, category, title, url, severity)
-                       VALUES (%s, %s, %s, %s, %s)""",
-                    ("RSS", "NEWS", entry.title, entry.link, severity),
-                )
-                new_hits += 1
-                if severity in ("ORANJE", "ROOD"):
-                    send_alert(f"[{severity}] Nieuwe OSINT-hit:\n{entry.title}\n{entry.link}")
+GDELT_QUERY = '("Jos Leijdekkers" OR "Tema Port" cocaine OR "Sierra Leone" Bio OR "Duazon" Liberia)'
 
-    cur.execute(
-        "INSERT INTO check_runs (trigger_type, stoplicht_status, summary) VALUES (%s, %s, %s)",
-        ("CRON", "GROEN", f"RSS-ronde voltooid: {new_hits} nieuwe berichten."),
-    )
-    conn.commit()
-    cur.close()
-    conn.close()
+def cron_fetch_gdelt():
+    try:
+        r = httpx.get(
+            "https://api.gdeltproject.org/api/v2/doc/doc",
+            params={"query": GDELT_QUERY, "mode": "artlist", "maxrecords": 10, "format": "json"},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            return
+        articles = r.json().get("articles") or []
+        alerts = []
+        conn = get_conn()
+        try:
+            cur = conn.cursor()
+            try:
+                for a in articles:
+                    insert_event(cur, "GDELT", a.get("title"), a.get("url"), alerts)
+                conn.commit()
+            finally:
+                cur.close()
+        finally:
+            conn.close()
+        for a in alerts:
+            send_alert(a)
+    except Exception:
+        pass
 
 def cron_fetch_aviation():
     url = "https://opensky-network.org/api/states/all?lamin=4.5&lomin=-18.0&lamax=15.5&lomax=1.0"
@@ -87,10 +141,22 @@ def cron_fetch_aviation():
 
 scheduler = BackgroundScheduler()
 scheduler.add_job(cron_fetch_news, "interval", minutes=30, id="news_cron")
+scheduler.add_job(cron_fetch_gdelt, "interval", minutes=30, id="gdelt_cron")
 scheduler.add_job(cron_fetch_aviation, "interval", minutes=15, id="aviation_cron")
 
 @app.on_event("startup")
 def startup_event():
+    try:
+        conn = get_conn()
+        try:
+            cur = conn.cursor()
+            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
+            conn.commit()
+            cur.close()
+        finally:
+            conn.close()
+    except Exception:
+        pass  # existing duplicates or DB not ready: fall back to NOT EXISTS dedupe
     scheduler.start()
 
 @app.get("/api/health")
@@ -119,6 +185,9 @@ def get_events(limit: int = 50):
 
 @app.post("/api/run-check")
 def manual_check():
-    cron_fetch_news()
-    cron_fetch_aviation()
+    for job in (cron_fetch_news, cron_fetch_gdelt, cron_fetch_aviation):
+        try:
+            job()
+        except Exception:
+            pass
     return {"status": "check_completed"}
