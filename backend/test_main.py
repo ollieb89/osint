@@ -88,6 +88,11 @@ def test_prod_compose_oauth_wall_constraints():
     assert content.count("traefik.enable=true") == 1
     assert content.count("traefik.enable=false") == 3
     assert "Host(`osint.pivotcrew.io`)" in content
+    assert "OAUTH2_PROXY_PROVIDER: oidc" in content
+    assert "OAUTH2_PROXY_OIDC_ISSUER_URL: https://accounts.google.com" in content
+    assert "OAUTH2_PROXY_PROMPT: select_account" in content
+    assert "OAUTH2_PROXY_CODE_CHALLENGE_METHOD: S256" in content
+    assert 'OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"' in content
     assert "OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE" in content
     assert 'OAUTH2_PROXY_API_ROUTES: "^/api/"' in content
     # Critical: setting EMAIL_DOMAINS=* bypasses strict allowlist
