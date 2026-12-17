@@ -4,9 +4,15 @@ import httpx
 import feedparser
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from fastapi import FastAPI, Query
+from datetime import datetime, timezone
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from apscheduler.schedulers.background import BackgroundScheduler
+
+import dossier
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://osint:osintpass@db:5432/crimedesk")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
@@ -26,7 +32,7 @@ app = FastAPI(title="Nederlandse CrimeDesk API v4.5")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=parse_cors_origins(os.getenv("CORS_ORIGINS")),
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
@@ -170,14 +176,37 @@ def startup_event():
         try:
             cur = conn.cursor()
             try:
-                cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
+                try:
+                    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
+                    conn.commit()
+                except Exception:
+                    conn.rollback()  # existing duplicates or DB not ready: keep fallback dedupe
+                cur.execute(
+                    """CREATE TABLE IF NOT EXISTS dossier_items (
+                        id SERIAL PRIMARY KEY,
+                        category VARCHAR(40) NOT NULL,
+                        title TEXT NOT NULL,
+                        summary TEXT NOT NULL DEFAULT '',
+                        body TEXT NOT NULL DEFAULT '',
+                        source_name TEXT NOT NULL DEFAULT '',
+                        source_url TEXT,
+                        event_date VARCHAR(40) NOT NULL DEFAULT '',
+                        confidence VARCHAR(20) NOT NULL DEFAULT 'B2',
+                        tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        content_hash VARCHAR(64) NOT NULL UNIQUE,
+                        created_at TIMESTAMPTZ DEFAULT NOW(),
+                        updated_at TIMESTAMPTZ DEFAULT NOW()
+                    )"""
+                )
+                cur.execute("CREATE INDEX IF NOT EXISTS dossier_items_category_idx ON dossier_items(category)")
                 conn.commit()
             finally:
                 cur.close()
         finally:
             conn.close()
     except Exception:
-        pass  # existing duplicates or DB not ready: fall back to NOT EXISTS dedupe
+        pass
     scheduler.start()
 
 @app.get("/api/health")
@@ -218,3 +247,185 @@ def manual_check():
         except Exception:
             pass
     return {"status": "check_completed"}
+
+
+class DossierImportRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=500000)
+    format: str = Field("auto", pattern="^(auto|json|markdown)$")
+    source_label: str = Field("NotebookLM", max_length=120)
+    replace_all: bool = False
+
+
+def _first_col(row):
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return next(iter(row.values()))
+    return row[0]
+
+
+@app.get("/api/dossier")
+def get_dossier(
+    category: str | None = None,
+    q: str | None = None,
+    limit: int = Query(200, ge=1, le=500),
+):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT category, COUNT(*) AS cnt FROM dossier_items GROUP BY category")
+            counts_rows = cur.fetchall()
+            counts = {r["category"]: int(r["cnt"]) for r in counts_rows}
+            total = sum(counts.values())
+
+            clauses = []
+            params = []
+            if category and category.strip() and category.strip().upper() != "ALL":
+                clauses.append("category = %s")
+                params.append(dossier.normalize_category(category))
+            if q and q.strip():
+                pattern = f"%{q.strip()}%"
+                clauses.append("(title ILIKE %s OR summary ILIKE %s OR body ILIKE %s OR source_name ILIKE %s)")
+                params.extend([pattern, pattern, pattern, pattern])
+
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            params.append(limit)
+            cur.execute(
+                f"""SELECT id, category, title, summary, body, source_name, source_url,
+                           event_date, confidence, tags, metadata, content_hash, created_at, updated_at
+                    FROM dossier_items
+                    {where_sql}
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT %s""",
+                tuple(params),
+            )
+            items = cur.fetchall()
+            return {"total": total, "counts": counts, "items": items}
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.post("/api/dossier/import")
+def import_dossier(req: DossierImportRequest):
+    try:
+        parsed_items = dossier.parse_notebook_payload(
+            req.content, fmt=req.format, default_source=req.source_label
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if not parsed_items:
+        raise HTTPException(status_code=422, detail="Geen geldige dossier-items gevonden.")
+
+    inserted = 0
+    updated = 0
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            if req.replace_all:
+                cur.execute("DELETE FROM dossier_items")
+            for item in parsed_items:
+                cur.execute(
+                    """INSERT INTO dossier_items
+                           (category, title, summary, body, source_name, source_url,
+                            event_date, confidence, tags, metadata, content_hash)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s)
+                       ON CONFLICT (content_hash) DO UPDATE SET
+                           summary = EXCLUDED.summary,
+                           body = EXCLUDED.body,
+                           source_name = EXCLUDED.source_name,
+                           source_url = COALESCE(EXCLUDED.source_url, dossier_items.source_url),
+                           event_date = CASE WHEN EXCLUDED.event_date <> '' THEN EXCLUDED.event_date ELSE dossier_items.event_date END,
+                           confidence = EXCLUDED.confidence,
+                           tags = EXCLUDED.tags,
+                           metadata = EXCLUDED.metadata,
+                           updated_at = NOW()
+                       RETURNING (xmax = 0) AS inserted""",
+                    (
+                        item["category"],
+                        item["title"],
+                        item["summary"],
+                        item["body"],
+                        item["source_name"],
+                        item["source_url"],
+                        item["event_date"],
+                        item["confidence"],
+                        json.dumps(item["tags"]),
+                        json.dumps(item["metadata"]),
+                        item["content_hash"],
+                    ),
+                )
+                if _first_col(cur.fetchone()):
+                    inserted += 1
+                else:
+                    updated += 1
+            cur.execute("SELECT COUNT(*) AS total FROM dossier_items")
+            total = int(_first_col(cur.fetchone()) or 0)
+            conn.commit()
+            return {"inserted": inserted, "updated": updated, "total": total}
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.delete("/api/dossier/{item_id}")
+def delete_dossier_item(item_id: int):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("DELETE FROM dossier_items WHERE id = %s RETURNING id", (item_id,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Dossier-item niet gevonden.")
+            conn.commit()
+            return {"deleted": item_id}
+        except HTTPException:
+            raise
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.get("/api/dossier/export")
+def export_dossier():
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """SELECT id, category, title, summary, body, source_name, source_url,
+                          event_date, confidence, tags, metadata, content_hash, created_at, updated_at
+                   FROM dossier_items
+                   ORDER BY category, updated_at DESC, id DESC"""
+            )
+            rows = cur.fetchall()
+            payload = jsonable_encoder(
+                {
+                    "exported_at": datetime.now(timezone.utc).isoformat(),
+                    "count": len(rows),
+                    "items": rows,
+                }
+            )
+            return JSONResponse(
+                content=payload,
+                headers={
+                    "Content-Disposition": 'attachment; filename="osint-dossier-export.json"'
+                },
+            )
+        finally:
+            cur.close()
+    finally:
+        conn.close()
