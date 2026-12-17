@@ -46,6 +46,27 @@ CREATE TABLE IF NOT EXISTS dossier_items (
 
 CREATE INDEX IF NOT EXISTS dossier_items_category_idx ON dossier_items(category);
 
+CREATE TABLE IF NOT EXISTS dossier_documents (
+    id SERIAL PRIMARY KEY,
+    drive_file_id VARCHAR(128) NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    mime_type VARCHAR(255) NOT NULL DEFAULT '',
+    folder_path TEXT NOT NULL DEFAULT '',
+    category VARCHAR(40) NOT NULL DEFAULT 'BRON',
+    web_view_link TEXT,
+    file_size BIGINT NOT NULL DEFAULT 0,
+    drive_modified_time TIMESTAMPTZ,
+    content_sha256 VARCHAR(64) NOT NULL DEFAULT '',
+    full_text TEXT NOT NULL DEFAULT '',
+    page_count INTEGER NOT NULL DEFAULT 0,
+    char_count INTEGER NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS dossier_documents_category_idx ON dossier_documents(category);
+CREATE INDEX IF NOT EXISTS dossier_documents_fts_idx ON dossier_documents
+    USING GIN (to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')));
+
 INSERT INTO watchlist_vessels (imo, mmsi, name, flag, last_known_location) VALUES
 ('8812899', '630001325', 'RAPTOR', 'Guinee-Bissau', 'Dakar'),
 ('8807337', '667001801', 'SERVAL', 'Sierra Leone', 'Dakar'),

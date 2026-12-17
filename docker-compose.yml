@@ -20,6 +20,8 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8088,http://127.0.0.1:8088}
+      GDRIVE_FOLDER_ID: ${GDRIVE_FOLDER_ID:-}
+      GDRIVE_SERVICE_ACCOUNT_FILE: ${GDRIVE_SERVICE_ACCOUNT_FILE:-/run/secrets/drive-sa.json}
 
   web:
     image: nginx:alpine

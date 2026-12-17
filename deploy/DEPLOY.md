@@ -62,3 +62,20 @@ curl -s -o /dev/null -w "%{http_code}\n" https://osint.pivotcrew.io/api/events
 Open `https://osint.pivotcrew.io` in a browser:
 - Logging in with the allowlisted personal Gmail loads the v4.5 dashboard.
 - Logging in with any other Google account returns `403 Forbidden`.
+
+## 6. Optional: Automatic Read-Only Google Drive Folder Sync
+
+To index every Google Doc, PDF, Sheet, Slide, DOCX, Markdown, and TXT file from a Drive folder (plus subfolders as categories) into PostgreSQL with full-text search:
+
+1. In your personal Google Cloud project, enable **Google Drive API**.
+2. Go to **IAM & Admin → Service Accounts → Create Service Account** (e.g. `osint-drive-reader`), then **Keys → Add Key → Create new key (JSON)**.
+3. In Google Drive, share **only** your OSINT folder as **Viewer** with the Service Account's `...@...iam.gserviceaccount.com` email.
+4. On the VPS:
+   ```bash
+   mkdir -p /docker/osint/secrets && chmod 700 /docker/osint/secrets
+   # Upload the downloaded JSON key to /docker/osint/secrets/drive-sa.json
+   chmod 644 /docker/osint/secrets/drive-sa.json
+   # Set GDRIVE_FOLDER_ID=<folder_id> and GDRIVE_SERVICE_ACCOUNT_FILE=/run/secrets/drive-sa.json in /docker/osint/.env.prod
+   cd /docker/osint && docker compose -f docker-compose.prod.yml --env-file .env.prod up -d api
+   ```
+

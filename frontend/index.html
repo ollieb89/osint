@@ -161,9 +161,9 @@
         <button onclick="switchTab('tab-logbook')" data-tab="tab-logbook" class="tab-btn whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold text-slate-400 hover:text-slate-200 transition flex items-center gap-1.5">
           <span>6. Logboek, Export &amp; ROOD</span>
         </button>
-        <!-- v4.5-selfhosted: NotebookLM Dossier nav -->
+        <!-- v4.5-selfhosted: NotebookLM Dossier & Drive Bronnen nav -->
         <button onclick="switchTab('tab-dossier')" data-tab="tab-dossier" class="tab-btn whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold text-slate-400 hover:text-slate-200 transition flex items-center gap-1.5">
-          <span>7. NotebookLM Dossier</span>
+          <span>7. Drive Bronnen &amp; Dossier</span>
           <span id="nav-dossier-badge" class="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-500/15 text-emerald-300">0</span>
         </button>
       </div>
@@ -1367,18 +1367,51 @@
     </section>
 
     <!-- =================================================================== -->
-    <!-- TAB 7: NOTEBOOKLM DOSSIER & BRONNEN (v4.5-selfhosted)               -->
+    <!-- TAB 7: GOOGLE DRIVE BRONNEN & NOTEBOOKLM DOSSIER (v4.5-selfhosted)  -->
     <!-- =================================================================== -->
     <section id="tab-dossier" class="tab-panel hidden space-y-5">
+      <!-- GOOGLE DRIVE FULL-TEXT SOURCES CARD -->
+      <div class="bg-surface border border-cyan-500/30 rounded-xl p-4 sm:p-5 space-y-4">
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-sm sm:text-base font-bold text-white">Google Drive Live Bronnen (Volledige Tekst in PostgreSQL)</h2>
+              <span id="drive-status-pill" class="px-2 py-0.5 text-[10px] font-mono rounded bg-slate-800 text-slate-300 border border-borderSubtle">LADEN...</span>
+            </div>
+            <p id="drive-status-meta" class="text-xs text-slate-400 mt-1">
+              Automatische read-only sync uit jouw gedeelde Google Drive-map (Google Docs, PDF, Sheets, DOCX, Markdown, TXT). Elke 30 minuten + directe sync.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="btn-drive-sync" onclick="syncGoogleDrive(false)" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition">
+              Sync Google Drive nu
+            </button>
+            <button id="btn-drive-force" onclick="syncGoogleDrive(true)" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-borderSubtle text-xs font-semibold transition">
+              Forceer volledige her-sync
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div id="doc-category-pills" class="flex flex-wrap gap-1.5"></div>
+          <div class="w-full md:w-80">
+            <input id="doc-search" type="search" oninput="onDocSearchInput()" placeholder="Full-text zoeken door alle documenten..." class="w-full bg-obsidian border border-borderSubtle rounded-lg px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500">
+          </div>
+        </div>
+
+        <div id="documents-container" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+      </div>
+
+      <!-- MANUAL NOTEBOOKLM / CUSTOM ITEMS CARD -->
       <div class="bg-surface border border-borderSubtle rounded-xl p-4 sm:p-5 space-y-4">
         <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
             <div class="flex items-center gap-2">
-              <h2 class="text-sm sm:text-base font-bold text-white">NotebookLM Dossier &amp; Bronnen (PostgreSQL)</h2>
+              <h2 class="text-sm sm:text-base font-bold text-white">Losse Notities &amp; Handmatige NotebookLM Import</h2>
               <span id="dossier-total-pill" class="px-2 py-0.5 text-[10px] font-mono rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">0 ITEMS</span>
             </div>
             <p class="text-xs text-slate-400 mt-1">
-              Server-side opgeslagen achter jouw Google-login (niet in GitHub of browser-cache). Importeer alle bronnen, tijdlijnen, entiteiten en notities uit NotebookLM via JSON of Markdown.
+              Aanvullende gestructureerde notities, samenvattingen of handmatige JSON/Markdown-imports achter jouw Google-login.
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -1444,6 +1477,41 @@
     </section>
 
   </main>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL: DOCUMENT FULL-TEXT READER (v4.5-selfhosted)                    -->
+  <!-- ===================================================================== -->
+  <div id="modal-doc-reader" class="fixed inset-0 z-50 hidden bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
+    <div class="bg-surface border border-cyan-500/40 rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 border-b border-borderSubtle bg-obsidian">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2 mb-1">
+            <span id="reader-cat-badge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">BRON</span>
+            <span id="reader-meta-line" class="text-[11px] font-mono text-slate-400"></span>
+          </div>
+          <h2 id="reader-title" class="text-sm sm:text-base font-bold text-white truncate">Document</h2>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button onclick="copyCurrentDocText()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-borderSubtle text-xs font-semibold transition">
+            Kopieer volledige tekst
+          </button>
+          <a id="reader-drive-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition">
+            Open in Drive ↗
+          </a>
+          <button onclick="closeModal('modal-doc-reader')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition">
+            Sluiten ✕
+          </button>
+        </div>
+      </div>
+      <div class="px-4 py-2.5 border-b border-borderSubtle bg-surface/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <input id="reader-find-input" type="search" oninput="renderDocReaderBody()" placeholder="Zoek en markeer binnen dit document..." class="w-full sm:w-80 bg-obsidian border border-borderSubtle rounded-lg px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500">
+        <span id="reader-hash-line" class="text-[10px] font-mono text-slate-500"></span>
+      </div>
+      <div class="flex-1 overflow-y-auto p-4 sm:p-5 bg-obsidian">
+        <pre id="reader-body" class="whitespace-pre-wrap break-words font-mono text-xs text-slate-200 leading-relaxed"></pre>
+      </div>
+    </div>
+  </div>
 
   <!-- ===================================================================== -->
   <!-- MODAL: ROOD TIP-PROTOCOL                                              -->
@@ -2744,6 +2812,222 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
 }`;
 
     let dossierState = { total: 0, counts: {}, items: [], activeCategory: 'ALL' };
+    let driveDocsState = { configured: false, folder_configured: false, credentials_present: false, total: 0, counts: {}, documents: [], activeCategory: 'ALL', last_synced_at: null, total_chars: 0 };
+    let activeReaderDoc = null;
+    let docSearchTimer = null;
+
+    function updateNavDossierBadge() {
+      const badge = document.getElementById('nav-dossier-badge');
+      if (badge) badge.textContent = String((driveDocsState.total || 0) + (dossierState.total || 0));
+    }
+
+    async function loadDriveStatus() {
+      try {
+        const res = await fetchWithTimeout('/api/drive/status', {}, 6000);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const s = await res.json();
+        driveDocsState.configured = Boolean(s.configured);
+        driveDocsState.folder_configured = Boolean(s.folder_configured);
+        driveDocsState.credentials_present = Boolean(s.credentials_present);
+        driveDocsState.total_chars = Number(s.total_chars || 0);
+        driveDocsState.last_synced_at = s.last_synced_at || null;
+
+        const pill = document.getElementById('drive-status-pill');
+        const meta = document.getElementById('drive-status-meta');
+        if (pill) {
+          if (s.configured) {
+            pill.className = 'px-2 py-0.5 text-[10px] font-mono rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+            pill.textContent = `ACTIEF • ${s.document_count} DOCS`;
+          } else {
+            pill.className = 'px-2 py-0.5 text-[10px] font-mono rounded bg-amber-500/15 text-amber-300 border border-amber-500/30';
+            pill.textContent = 'WACHT OP SERVICE ACCOUNT';
+          }
+        }
+        if (meta) {
+          if (s.configured) {
+            const when = s.last_synced_at ? new Date(s.last_synced_at).toLocaleString('nl-NL') : 'nog niet gesynct';
+            const kb = Math.round((s.total_chars || 0) / 1000);
+            meta.textContent = `Laatste sync: ${when} • ${s.document_count} documenten (${kb.toLocaleString('nl-NL')}k tekens doorzoekbaar in PostgreSQL).`;
+          } else {
+            meta.textContent = `Folder ID: ${s.folder_configured ? 'ingesteld' : 'ontbreekt'} • Service Account JSON (/run/secrets/drive-sa.json): ${s.credentials_present ? 'aanwezig' : 'ontbreekt'}.`;
+          }
+        }
+      } catch (e) {
+        logConsole('Google Drive status ophalen mislukt.', 'WARN');
+      }
+    }
+
+    async function loadDocumentsFromServer() {
+      try {
+        const q = (document.getElementById('doc-search')?.value || '').trim();
+        const params = new URLSearchParams({ limit: '150' });
+        if (driveDocsState.activeCategory !== 'ALL') params.set('category', driveDocsState.activeCategory);
+        if (q) params.set('q', q);
+        const res = await fetchWithTimeout('/api/documents?' + params.toString(), {}, 8000);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        driveDocsState.total = Number(data.total || 0);
+        driveDocsState.counts = data.counts || {};
+        driveDocsState.documents = Array.isArray(data.documents) ? data.documents : [];
+      } catch (e) {
+        logConsole('Documenten ophalen via /api/documents mislukt.', 'WARN');
+      }
+      updateNavDossierBadge();
+      renderDocPills();
+      renderDocuments();
+    }
+
+    function onDocSearchInput() {
+      if (docSearchTimer) clearTimeout(docSearchTimer);
+      docSearchTimer = setTimeout(() => { loadDocumentsFromServer(); }, 250);
+    }
+
+    function setDocCategory(cat) {
+      driveDocsState.activeCategory = cat;
+      renderDocPills();
+      loadDocumentsFromServer();
+    }
+
+    async function syncGoogleDrive(force = false) {
+      const btn = document.getElementById(force ? 'btn-drive-force' : 'btn-drive-sync');
+      if (btn) btn.disabled = true;
+      showToast('Google Drive sync gestart...', 'info');
+      try {
+        const res = await fetchWithTimeout(`/api/drive/sync?force=${force ? 'true' : 'false'}`, { method: 'POST' }, 60000);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        const errCount = Array.isArray(data.errors) ? data.errors.length : 0;
+        showToast(`Drive sync klaar: ${data.synced} bijgewerkt, ${data.unchanged} ongewijzigd, ${data.removed} verwijderd${errCount ? ` (${errCount} fouten)` : ''}.`, errCount ? 'info' : 'success');
+        await Promise.all([loadDriveStatus(), loadDocumentsFromServer()]);
+      } catch (err) {
+        showToast(`Drive sync: ${err.message}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function formatHighlightedSnippet(rawSnippet) {
+      const escaped = escapeHtml(String(rawSnippet || ''));
+      return escaped
+        .replace(/&lt;&lt;/g, '<mark class="bg-amber-400/25 text-amber-200 px-0.5 rounded">')
+        .replace(/&gt;&gt;/g, '</mark>');
+    }
+
+    function renderDocPills() {
+      const container = document.getElementById('doc-category-pills');
+      if (!container) return;
+      container.innerHTML = DOSSIER_CATEGORY_META.map(meta => {
+        const count = meta.key === 'ALL' ? driveDocsState.total : Number(driveDocsState.counts[meta.key] || 0);
+        const active = driveDocsState.activeCategory === meta.key;
+        const cls = active
+          ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+          : 'bg-obsidian text-slate-400 border-borderSubtle hover:text-slate-200';
+        return `<button onclick="setDocCategory('${meta.key}')" class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition ${cls}">${escapeHtml(meta.label)} <span class="font-mono opacity-80">(${count})</span></button>`;
+      }).join('');
+    }
+
+    function renderDocuments() {
+      const container = document.getElementById('documents-container');
+      if (!container) return;
+      const docs = driveDocsState.documents;
+      if (docs.length === 0) {
+        const emptyDb = driveDocsState.total === 0;
+        container.innerHTML = `
+          <div class="col-span-full p-5 rounded-xl bg-obsidian border border-borderSubtle text-center space-y-2">
+            <p class="text-sm font-semibold text-white">${emptyDb ? 'Nog geen Google Drive-documenten gesynchroniseerd' : 'Geen documenten gevonden voor deze zoekopdracht'}</p>
+            <p class="text-xs text-slate-400 max-w-xl mx-auto">
+              ${emptyDb ? 'Zodra je Service Account JSON in /docker/osint/secrets/drive-sa.json staat en de Drive-map als Lezer gedeeld is, klik je op "Sync Google Drive nu" om alle Docs, PDF’s en notities volledig te indexeren.' : 'Probeer een ander trefwoord of kies "Alle" categorieën.'}
+            </p>
+          </div>`;
+        return;
+      }
+
+      container.innerHTML = docs.map(doc => {
+        const safeUrl = typeof doc.web_view_link === 'string' && /^https?:\/\//i.test(doc.web_view_link) ? doc.web_view_link : '';
+        const modDate = doc.drive_modified_time ? String(doc.drive_modified_time).substring(0, 16).replace('T', ' ') : '';
+        const pages = doc.page_count ? `${Number(doc.page_count)} pag.` : '';
+        const chars = doc.char_count ? `${Math.round(Number(doc.char_count) / 1000 * 10) / 10}k tekens` : '';
+        const shortMime = String(doc.mime_type || '').split('.').pop().replace('google-apps', 'gdoc');
+        return `
+          <article class="bg-obsidian border border-borderSubtle hover:border-cyan-500/40 rounded-xl p-4 space-y-2.5 flex flex-col justify-between transition">
+            <div class="space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">${escapeHtml(doc.category || 'BRON')}</span>
+                  ${doc.folder_path ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">${escapeHtml(doc.folder_path)}</span>` : ''}
+                  <span class="text-[10px] font-mono text-slate-500">${escapeHtml(shortMime)}</span>
+                </div>
+                <span class="text-[10px] font-mono text-slate-500">${escapeHtml([pages, chars].filter(Boolean).join(' • '))}</span>
+              </div>
+              <h3 class="text-sm font-bold text-white leading-snug">${escapeHtml(doc.name)}</h3>
+              <p class="text-xs text-slate-300 leading-relaxed line-clamp-4">${formatHighlightedSnippet(doc.snippet || '')}</p>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-borderSubtle/60">
+              <span class="text-[10px] font-mono text-slate-500">${escapeHtml(modDate)}</span>
+              <div class="flex items-center gap-2">
+                ${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-slate-400 hover:text-cyan-300 transition">Open in Drive ↗</a>` : ''}
+                <button onclick="openDocumentReader(${Number(doc.id)})" class="px-2.5 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold transition">
+                  Lees volledig document
+                </button>
+              </div>
+            </div>
+          </article>`;
+      }).join('');
+    }
+
+    async function openDocumentReader(docId) {
+      try {
+        const res = await fetchWithTimeout(`/api/documents/${encodeURIComponent(docId)}`, {}, 10000);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        activeReaderDoc = await res.json();
+        document.getElementById('reader-title').textContent = activeReaderDoc.name || 'Document';
+        document.getElementById('reader-cat-badge').textContent = activeReaderDoc.category || 'BRON';
+        const parts = [
+          activeReaderDoc.folder_path || 'Hoofdmap',
+          activeReaderDoc.page_count ? `${activeReaderDoc.page_count} pagina's` : '',
+          activeReaderDoc.char_count ? `${Number(activeReaderDoc.char_count).toLocaleString('nl-NL')} tekens` : ''
+        ].filter(Boolean);
+        document.getElementById('reader-meta-line').textContent = parts.join(' • ');
+        document.getElementById('reader-hash-line').textContent = `SHA-256: ${activeReaderDoc.content_sha256 || ''}`;
+        const link = document.getElementById('reader-drive-link');
+        if (typeof activeReaderDoc.web_view_link === 'string' && /^https?:\/\//i.test(activeReaderDoc.web_view_link)) {
+          link.href = activeReaderDoc.web_view_link;
+          link.classList.remove('hidden');
+        } else {
+          link.classList.add('hidden');
+        }
+        const findInput = document.getElementById('reader-find-input');
+        if (findInput) findInput.value = (document.getElementById('doc-search')?.value || '').trim();
+        renderDocReaderBody();
+        openModal('modal-doc-reader');
+      } catch (err) {
+        showToast(`Document laden mislukt: ${err.message}`, 'error');
+      }
+    }
+
+    function renderDocReaderBody() {
+      const pre = document.getElementById('reader-body');
+      if (!pre || !activeReaderDoc) return;
+      const text = String(activeReaderDoc.full_text || '');
+      const needle = (document.getElementById('reader-find-input')?.value || '').trim();
+      if (!needle) {
+        pre.textContent = text;
+        return;
+      }
+      const escapedText = escapeHtml(text);
+      const escapedNeedle = escapeHtml(needle).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (!escapedNeedle) {
+        pre.textContent = text;
+        return;
+      }
+      const re = new RegExp(`(${escapedNeedle})`, 'gi');
+      pre.innerHTML = escapedText.replace(re, '<mark class="bg-amber-400/30 text-amber-200 px-0.5 rounded">$1</mark>');
+    }
+
+    function copyCurrentDocText() {
+      if (!activeReaderDoc) return;
+      copyTextToClipboard(String(activeReaderDoc.full_text || ''), 'Volledige documenttekst gekopieerd.');
+    }
 
     async function loadDossierFromServer() {
       try {
@@ -2851,9 +3135,8 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
     }
 
     function renderDossierPills() {
-      const badge = document.getElementById('nav-dossier-badge');
+      updateNavDossierBadge();
       const totalPill = document.getElementById('dossier-total-pill');
-      if (badge) badge.textContent = String(dossierState.total);
       if (totalPill) totalPill.textContent = `${dossierState.total} ITEMS`;
 
       const container = document.getElementById('dossier-category-pills');
@@ -2938,6 +3221,8 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
       updateClocks();
       setInterval(updateClocks, 1000);
       renderAll();
+      loadDriveStatus();
+      loadDocumentsFromServer();
       loadDossierFromServer();
     });
   </script>

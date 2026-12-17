@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 deploy/allowed-emails.txt
 .hostinger/
+secrets/

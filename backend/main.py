@@ -13,10 +13,13 @@ from pydantic import BaseModel, Field
 from apscheduler.schedulers.background import BackgroundScheduler
 
 import dossier
+import drive_sync
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://osint:osintpass@db:5432/crimedesk")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+GDRIVE_FOLDER_ID = os.getenv("GDRIVE_FOLDER_ID", "").strip()
+GDRIVE_SERVICE_ACCOUNT_FILE = os.getenv("GDRIVE_SERVICE_ACCOUNT_FILE", "/run/secrets/drive-sa.json").strip()
 
 DEFAULT_CORS_ORIGINS = ["http://localhost:8088", "http://127.0.0.1:8088"]
 
@@ -164,10 +167,20 @@ def cron_fetch_aviation():
     except Exception:
         pass
 
+def cron_sync_drive():
+    if not GDRIVE_FOLDER_ID or not os.path.isfile(GDRIVE_SERVICE_ACCOUNT_FILE):
+        return
+    try:
+        drive_sync.sync_drive_to_db(get_conn, GDRIVE_FOLDER_ID, GDRIVE_SERVICE_ACCOUNT_FILE, force=False)
+    except Exception:
+        pass
+
+
 scheduler = BackgroundScheduler()
 scheduler.add_job(cron_fetch_news, "interval", minutes=30, id="news_cron")
 scheduler.add_job(cron_fetch_gdelt, "interval", minutes=30, id="gdelt_cron")
 scheduler.add_job(cron_fetch_aviation, "interval", minutes=15, id="aviation_cron")
+scheduler.add_job(cron_sync_drive, "interval", minutes=30, id="drive_cron")
 
 @app.on_event("startup")
 def startup_event():
@@ -200,6 +213,30 @@ def startup_event():
                     )"""
                 )
                 cur.execute("CREATE INDEX IF NOT EXISTS dossier_items_category_idx ON dossier_items(category)")
+                conn.commit()
+                cur.execute(
+                    """CREATE TABLE IF NOT EXISTS dossier_documents (
+                        id SERIAL PRIMARY KEY,
+                        drive_file_id VARCHAR(128) NOT NULL UNIQUE,
+                        name TEXT NOT NULL,
+                        mime_type VARCHAR(255) NOT NULL DEFAULT '',
+                        folder_path TEXT NOT NULL DEFAULT '',
+                        category VARCHAR(40) NOT NULL DEFAULT 'BRON',
+                        web_view_link TEXT,
+                        file_size BIGINT NOT NULL DEFAULT 0,
+                        drive_modified_time TIMESTAMPTZ,
+                        content_sha256 VARCHAR(64) NOT NULL DEFAULT '',
+                        full_text TEXT NOT NULL DEFAULT '',
+                        page_count INTEGER NOT NULL DEFAULT 0,
+                        char_count INTEGER NOT NULL DEFAULT 0,
+                        synced_at TIMESTAMPTZ DEFAULT NOW()
+                    )"""
+                )
+                cur.execute("CREATE INDEX IF NOT EXISTS dossier_documents_category_idx ON dossier_documents(category)")
+                cur.execute(
+                    """CREATE INDEX IF NOT EXISTS dossier_documents_fts_idx ON dossier_documents
+                       USING GIN (to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')))"""
+                )
                 conn.commit()
             finally:
                 cur.close()
@@ -425,6 +462,133 @@ def export_dossier():
                     "Content-Disposition": 'attachment; filename="osint-dossier-export.json"'
                 },
             )
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.get("/api/drive/status")
+def drive_status():
+    folder_configured = bool(GDRIVE_FOLDER_ID)
+    credentials_present = bool(GDRIVE_SERVICE_ACCOUNT_FILE and os.path.isfile(GDRIVE_SERVICE_ACCOUNT_FILE))
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """SELECT COUNT(*) AS doc_count,
+                          COALESCE(SUM(char_count), 0) AS total_chars,
+                          MAX(synced_at) AS last_synced_at
+                   FROM dossier_documents"""
+            )
+            row = cur.fetchone() or {}
+            last_synced = row.get("last_synced_at") if isinstance(row, dict) else None
+            return {
+                "configured": folder_configured and credentials_present,
+                "folder_configured": folder_configured,
+                "credentials_present": credentials_present,
+                "document_count": int(row.get("doc_count", 0) if isinstance(row, dict) else row[0]),
+                "total_chars": int(row.get("total_chars", 0) if isinstance(row, dict) else row[1]),
+                "last_synced_at": last_synced.isoformat() if hasattr(last_synced, "isoformat") else last_synced,
+            }
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.post("/api/drive/sync")
+def trigger_drive_sync(force: bool = False):
+    if not GDRIVE_FOLDER_ID or not os.path.isfile(GDRIVE_SERVICE_ACCOUNT_FILE):
+        raise HTTPException(
+            status_code=503,
+            detail="Google Drive sync is nog niet geconfigureerd (zet GDRIVE_FOLDER_ID en drive-sa.json).",
+        )
+    try:
+        return drive_sync.sync_drive_to_db(
+            get_conn, GDRIVE_FOLDER_ID, GDRIVE_SERVICE_ACCOUNT_FILE, force=force
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Google Drive sync mislukt: {exc}") from exc
+
+
+@app.get("/api/documents")
+def list_documents(
+    category: str | None = None,
+    q: str | None = None,
+    limit: int = Query(100, ge=1, le=500),
+):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT category, COUNT(*) AS cnt FROM dossier_documents GROUP BY category")
+            counts_rows = cur.fetchall()
+            counts = {r["category"]: int(r["cnt"]) for r in counts_rows}
+            total = sum(counts.values())
+
+            clauses = []
+            select_params: list = []
+            where_params: list = []
+            clean_q = (q or "").strip()
+
+            if clean_q:
+                snippet_sql = """COALESCE(
+                    NULLIF(ts_headline('simple', full_text, plainto_tsquery('simple', %s), 'MaxWords=45, MinWords=15, StartSel=<<, StopSel=>>'), ''),
+                    LEFT(full_text, 350)
+                ) AS snippet"""
+                select_params.append(clean_q)
+                like_pat = f"%{clean_q}%"
+                clauses.append(
+                    "(to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')) @@ plainto_tsquery('simple', %s) OR name ILIKE %s OR folder_path ILIKE %s OR full_text ILIKE %s)"
+                )
+                where_params.extend([clean_q, like_pat, like_pat, like_pat])
+            else:
+                snippet_sql = "LEFT(full_text, 350) AS snippet"
+
+            if category and category.strip() and category.strip().upper() != "ALL":
+                clauses.append("category = %s")
+                where_params.append(dossier.normalize_category(category))
+
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            params = tuple(select_params + where_params + [limit])
+            cur.execute(
+                f"""SELECT id, drive_file_id, name, mime_type, folder_path, category,
+                           web_view_link, file_size, drive_modified_time, content_sha256,
+                           page_count, char_count, synced_at, {snippet_sql}
+                    FROM dossier_documents
+                    {where_sql}
+                    ORDER BY drive_modified_time DESC NULLS LAST, id DESC
+                    LIMIT %s""",
+                params,
+            )
+            docs = cur.fetchall()
+            return {"total": total, "counts": counts, "documents": docs}
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.get("/api/documents/{doc_id}")
+def get_document(doc_id: int):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """SELECT id, drive_file_id, name, mime_type, folder_path, category,
+                          web_view_link, file_size, drive_modified_time, content_sha256,
+                          full_text, page_count, char_count, synced_at
+                   FROM dossier_documents
+                   WHERE id = %s""",
+                (doc_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Document niet gevonden.")
+            return row
         finally:
             cur.close()
     finally:
