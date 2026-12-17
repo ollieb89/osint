@@ -18,7 +18,7 @@ DEFAULT_CORS_ORIGINS = ["http://localhost:8088", "http://127.0.0.1:8088"]
 def parse_cors_origins(raw: str | None) -> list[str]:
     if not raw or not raw.strip():
         return list(DEFAULT_CORS_ORIGINS)
-    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    origins = [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip().rstrip("/")]
     return origins or list(DEFAULT_CORS_ORIGINS)
 
 
@@ -169,9 +169,11 @@ def startup_event():
         conn = get_conn()
         try:
             cur = conn.cursor()
-            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
-            conn.commit()
-            cur.close()
+            try:
+                cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
+                conn.commit()
+            finally:
+                cur.close()
         finally:
             conn.close()
     except Exception:

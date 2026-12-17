@@ -36,7 +36,7 @@ cp .env.prod.example .env.prod
 chmod 600 .env.prod
 
 cp deploy/allowed-emails.txt.example deploy/allowed-emails.txt
-chmod 644 deploy/allowed-emails.txt   # readable by oauth2-proxy (UID 2000)
+chmod 644 deploy/allowed-emails.txt   # readable by oauth2-proxy (non-root UID 65532)
 ```
 
 Fill in `.env.prod` (`POSTGRES_PASSWORD`, `OAUTH2_PROXY_CLIENT_ID`, `OAUTH2_PROXY_CLIENT_SECRET`, and a generated `OAUTH2_PROXY_COOKIE_SECRET`) and put your allowed Gmail address in `deploy/allowed-emails.txt`.

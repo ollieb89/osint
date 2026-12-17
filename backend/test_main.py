@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -16,16 +17,16 @@ def test_parse_cors_origins_defaults():
 
 
 def test_parse_cors_origins_custom_list():
-    assert main.parse_cors_origins("https://osint.pivotcrew.io") == [
+    assert main.parse_cors_origins("https://osint.pivotcrew.io/") == [
         "https://osint.pivotcrew.io"
     ]
-    assert main.parse_cors_origins(" https://a.test , , https://b.test ") == [
+    assert main.parse_cors_origins(" https://a.test , , https://b.test/ ") == [
         "https://a.test",
         "https://b.test",
     ]
 
 
-def test_events_limit_validation(monkeypatch):
+def test_events_limit_validation_and_db_cleanup(monkeypatch):
     fake_cur = MagicMock()
     fake_cur.fetchall.return_value = []
     fake_conn = MagicMock()
@@ -41,6 +42,21 @@ def test_events_limit_validation(monkeypatch):
     assert ok_resp.json() == []
     fake_cur.close.assert_called_once()
     fake_conn.close.assert_called_once()
+
+
+def test_events_and_vessels_db_cleanup_on_error(monkeypatch):
+    for path in ("/api/events", "/api/vessels"):
+        fake_cur = MagicMock()
+        fake_cur.execute.side_effect = RuntimeError("db error")
+        fake_conn = MagicMock()
+        fake_conn.cursor.return_value = fake_cur
+        monkeypatch.setattr(main, "get_conn", lambda conn=fake_conn: conn)
+
+        client = TestClient(main.app, raise_server_exceptions=False)
+        resp = client.get(path)
+        assert resp.status_code == 500
+        fake_cur.close.assert_called_once()
+        fake_conn.close.assert_called_once()
 
 
 def test_classify_and_insert_event_guards():
@@ -67,9 +83,10 @@ def test_prod_compose_oauth_wall_constraints():
     content = prod_path.read_text(encoding="utf-8")
 
     # Never publish host ports in production (Traefik routes internally to oauth2-proxy)
-    assert "\n    ports:" not in content
-    # Only oauth2-proxy may be exposed via Traefik
+    assert not re.search(r"^\s+ports\s*:", content, re.MULTILINE)
+    # Only oauth2-proxy may be exposed via Traefik; internal services explicitly opt out
     assert content.count("traefik.enable=true") == 1
+    assert content.count("traefik.enable=false") == 3
     assert "Host(`osint.pivotcrew.io`)" in content
     assert "OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE" in content
     assert 'OAUTH2_PROXY_API_ROUTES: "^/api/"' in content
