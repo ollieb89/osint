@@ -22,6 +22,72 @@ import drive_sync
 logger = logging.getLogger(__name__)
 DRIVE_SYNC_LOCK = threading.Lock()
 GAP_SCAN_LOCK = threading.Lock()
+RUN_CHECK_LOCK = threading.Lock()
+PROGRESS_LOCK = threading.Lock()
+
+DRIVE_SYNC_PROGRESS: dict = {
+    "running": False,
+    "phase": "idle",
+    "processed": 0,
+    "total": 0,
+    "percent": 0,
+    "current_file": "",
+    "synced": 0,
+    "unchanged": 0,
+    "removed": 0,
+    "errors": 0,
+    "updated_at": None,
+}
+RUN_CHECK_PROGRESS: dict = {
+    "running": False,
+    "step": 0,
+    "total_steps": 0,
+    "percent": 0,
+    "current_job": "",
+    "jobs_completed": [],
+    "updated_at": None,
+}
+
+
+def _update_progress(state: dict, **fields) -> None:
+    with PROGRESS_LOCK:
+        state.update(fields)
+        state["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+
+def _snapshot_progress(state: dict) -> dict:
+    with PROGRESS_LOCK:
+        snap = dict(state)
+        if "jobs_completed" in snap and isinstance(snap["jobs_completed"], list):
+            snap["jobs_completed"] = list(snap["jobs_completed"])
+        return snap
+
+
+def _make_drive_progress_cb():
+    def _cb(info: dict):
+        phase = str(info.get("phase") or "syncing")
+        processed = int(info.get("processed") or 0)
+        total = int(info.get("total") or 0)
+        if phase == "completed":
+            pct = 100
+        elif total > 0:
+            pct = max(0, min(100, int((processed / total) * 100)))
+        else:
+            pct = 0
+        _update_progress(
+            DRIVE_SYNC_PROGRESS,
+            running=(phase not in ("completed", "error", "idle")),
+            phase=phase,
+            processed=processed,
+            total=total,
+            percent=pct,
+            current_file=str(info.get("current_file") or ""),
+            synced=int(info.get("synced") or 0),
+            unchanged=int(info.get("unchanged") or 0),
+            removed=int(info.get("removed") or 0),
+            errors=int(info.get("errors") or 0),
+        )
+    return _cb
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://osint:osintpass@db:5432/crimedesk")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -168,13 +234,43 @@ def cron_fetch_aviation():
     except Exception:
         pass
 
+def _run_drive_sync_locked(force: bool) -> dict:
+    """Execute Google Drive sync while caller holds DRIVE_SYNC_LOCK."""
+    _update_progress(
+        DRIVE_SYNC_PROGRESS,
+        running=True,
+        phase="starting",
+        processed=0,
+        total=0,
+        percent=0,
+        current_file="",
+        synced=0,
+        unchanged=0,
+        removed=0,
+        errors=0,
+    )
+    try:
+        return drive_sync.sync_drive_to_db(
+            get_conn,
+            GDRIVE_FOLDER_ID,
+            GDRIVE_SERVICE_ACCOUNT_FILE,
+            force=force,
+            progress_cb=_make_drive_progress_cb(),
+        )
+    except Exception:
+        _update_progress(DRIVE_SYNC_PROGRESS, running=False, phase="error")
+        raise
+    finally:
+        _update_progress(DRIVE_SYNC_PROGRESS, running=False)
+
+
 def cron_sync_drive():
     if not GDRIVE_FOLDER_ID or not os.path.isfile(GDRIVE_SERVICE_ACCOUNT_FILE):
         return
     if not DRIVE_SYNC_LOCK.acquire(blocking=False):
         return
     try:
-        drive_sync.sync_drive_to_db(get_conn, GDRIVE_FOLDER_ID, GDRIVE_SERVICE_ACCOUNT_FILE, force=False)
+        _run_drive_sync_locked(force=False)
     except Exception:
         logger.exception("Scheduled Google Drive sync failed")
     finally:
@@ -407,21 +503,80 @@ def get_events(limit: int = Query(50, ge=1, le=200)):
     finally:
         conn.close()
 
+@app.get("/api/run-check/progress")
+def get_run_check_progress():
+    return _snapshot_progress(RUN_CHECK_PROGRESS)
+
+
 @app.post("/api/run-check")
-def manual_check():
+def manual_check(jobs: str | None = None):
+    available_jobs = {
+        "news": cron_fetch_news,
+        "gdelt": cron_fetch_gdelt,
+        "aviation": cron_fetch_aviation,
+        "drive": cron_sync_drive,
+    }
+    if jobs is not None:
+        selected_names = list(dict.fromkeys(j.strip().lower() for j in jobs.split(",") if j.strip()))
+        if not selected_names:
+            raise HTTPException(status_code=422, detail="Geen geldige job-namen opgegeven.")
+        invalid = [j for j in selected_names if j not in available_jobs]
+        if invalid:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Ongeldige job-naam: {', '.join(invalid)}.",
+            )
+    else:
+        selected_names = ["news", "gdelt", "aviation", "drive"]
+
+    if not RUN_CHECK_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="OSINT-check is al bezig.")
+
+    total_steps = len(selected_names)
     jobs_ran = []
-    for name, job in (
-        ("news", cron_fetch_news),
-        ("gdelt", cron_fetch_gdelt),
-        ("aviation", cron_fetch_aviation),
-        ("drive", cron_sync_drive),
-    ):
-        try:
-            job()
-            jobs_ran.append(name)
-        except Exception:
-            logger.exception("Manual check job %s failed", name)
-    return {"status": "check_completed", "jobs": jobs_ran}
+    try:
+        _update_progress(
+            RUN_CHECK_PROGRESS,
+            running=True,
+            step=0,
+            total_steps=total_steps,
+            percent=0,
+            current_job=selected_names[0] if selected_names else "",
+            jobs_completed=[],
+        )
+        for idx, name in enumerate(selected_names, start=1):
+            _update_progress(
+                RUN_CHECK_PROGRESS,
+                running=True,
+                step=idx - 1,
+                total_steps=total_steps,
+                percent=int(((idx - 1) / max(1, total_steps)) * 100),
+                current_job=name,
+                jobs_completed=list(jobs_ran),
+            )
+            try:
+                available_jobs[name]()
+                jobs_ran.append(name)
+            except Exception:
+                logger.exception("Manual check job %s failed", name)
+            _update_progress(
+                RUN_CHECK_PROGRESS,
+                running=(idx < total_steps),
+                step=idx,
+                total_steps=total_steps,
+                percent=int((idx / max(1, total_steps)) * 100),
+                current_job="" if idx == total_steps else name,
+                jobs_completed=list(jobs_ran),
+            )
+        return {"status": "check_completed", "jobs": jobs_ran}
+    finally:
+        _update_progress(
+            RUN_CHECK_PROGRESS,
+            running=False,
+            current_job="",
+            jobs_completed=list(jobs_ran),
+        )
+        RUN_CHECK_LOCK.release()
 
 
 class DossierImportRequest(BaseModel):
@@ -637,6 +792,11 @@ def drive_status():
         conn.close()
 
 
+@app.get("/api/drive/sync/progress")
+def get_drive_sync_progress():
+    return _snapshot_progress(DRIVE_SYNC_PROGRESS)
+
+
 @app.post("/api/drive/sync")
 def trigger_drive_sync(force: bool = False):
     if not GDRIVE_FOLDER_ID or not os.path.isfile(GDRIVE_SERVICE_ACCOUNT_FILE):
@@ -647,9 +807,7 @@ def trigger_drive_sync(force: bool = False):
     if not DRIVE_SYNC_LOCK.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="Google Drive sync is al bezig.")
     try:
-        return drive_sync.sync_drive_to_db(
-            get_conn, GDRIVE_FOLDER_ID, GDRIVE_SERVICE_ACCOUNT_FILE, force=force
-        )
+        return _run_drive_sync_locked(force=force)
     except Exception as exc:
         logger.exception("Manual Google Drive sync failed")
         raise HTTPException(

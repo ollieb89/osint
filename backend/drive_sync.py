@@ -270,18 +270,40 @@ def fetch_file_text(
     return f"[Binair bestand ({_clean_text(mime) or 'onbekend'}) — open origineel in Google Drive]", 0
 
 
+def _emit_progress(progress_cb, **kwargs) -> None:
+    if progress_cb is None:
+        return
+    try:
+        progress_cb(kwargs)
+    except Exception:
+        pass
+
+
 def sync_drive_to_db(
     get_conn,
     folder_id: str,
     sa_file: str,
     force: bool = False,
     http_client: httpx.Client | None = None,
+    progress_cb=None,
 ) -> dict[str, Any]:
     """Sync all files from Google Drive folder into dossier_documents."""
     if not folder_id or not folder_id.strip():
         raise ValueError("GDRIVE_FOLDER_ID is niet geconfigureerd.")
     if not sa_file or not os.path.isfile(sa_file):
         raise ValueError("Service Account JSON-bestand ontbreekt.")
+
+    _emit_progress(
+        progress_cb,
+        phase="listing",
+        processed=0,
+        total=0,
+        current_file="",
+        synced=0,
+        unchanged=0,
+        removed=0,
+        errors=0,
+    )
 
     token = get_access_token(sa_file)
     headers = {"Authorization": f"Bearer {token}"}
@@ -290,6 +312,18 @@ def sync_drive_to_db(
     client = http_client or httpx.Client()
     try:
         files, hit_limit = list_drive_files_recursive(client, headers, folder_id.strip())
+        file_total = len(files)
+        _emit_progress(
+            progress_cb,
+            phase="syncing",
+            processed=0,
+            total=file_total,
+            current_file="",
+            synced=0,
+            unchanged=0,
+            removed=0,
+            errors=0,
+        )
 
         synced = 0
         unchanged = 0
@@ -308,7 +342,7 @@ def sync_drive_to_db(
                 }
 
                 seen_ids: set[str] = set()
-                for meta in files:
+                for idx, meta in enumerate(files, start=1):
                     fid = _clean_text(str(meta["id"]))
                     seen_ids.add(fid)
                     name = _clean_text(str(meta.get("name") or "Naamloos")) or "Naamloos"
@@ -320,8 +354,31 @@ def sync_drive_to_db(
                     size = int(meta.get("size") or 0)
                     mod_dt = _parse_iso_dt(meta.get("modifiedTime"))
 
+                    _emit_progress(
+                        progress_cb,
+                        phase="syncing",
+                        processed=idx - 1,
+                        total=file_total,
+                        current_file=name,
+                        synced=synced,
+                        unchanged=unchanged,
+                        removed=removed,
+                        errors=len(errors),
+                    )
+
                     if not force and fid in existing_map and mod_dt is not None and existing_map[fid] == mod_dt:
                         unchanged += 1
+                        _emit_progress(
+                            progress_cb,
+                            phase="syncing",
+                            processed=idx,
+                            total=file_total,
+                            current_file=name,
+                            synced=synced,
+                            unchanged=unchanged,
+                            removed=removed,
+                            errors=len(errors),
+                        )
                         continue
 
                     try:
@@ -329,6 +386,17 @@ def sync_drive_to_db(
                     except Exception as exc:
                         logger.warning("Drive file sync failed for %s: %s", name, exc)
                         errors.append(f"{name}: {type(exc).__name__}")
+                        _emit_progress(
+                            progress_cb,
+                            phase="syncing",
+                            processed=idx,
+                            total=file_total,
+                            current_file=name,
+                            synced=synced,
+                            unchanged=unchanged,
+                            removed=removed,
+                            errors=len(errors),
+                        )
                         continue
 
                     sha = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
@@ -368,6 +436,17 @@ def sync_drive_to_db(
                         ),
                     )
                     synced += 1
+                    _emit_progress(
+                        progress_cb,
+                        phase="syncing",
+                        processed=idx,
+                        total=file_total,
+                        current_file=name,
+                        synced=synced,
+                        unchanged=unchanged,
+                        removed=removed,
+                        errors=len(errors),
+                    )
 
                 if not errors and not hit_limit:
                     stale_ids = [existing_id for existing_id in existing_map if existing_id not in seen_ids]
@@ -382,6 +461,17 @@ def sync_drive_to_db(
                 row = cur.fetchone()
                 total = int(row["total"] if isinstance(row, dict) else row[0])
                 conn.commit()
+                _emit_progress(
+                    progress_cb,
+                    phase="completed",
+                    processed=file_total,
+                    total=file_total,
+                    current_file="",
+                    synced=synced,
+                    unchanged=unchanged,
+                    removed=removed,
+                    errors=len(errors),
+                )
                 return {
                     "status": "ok",
                     "synced": synced,
