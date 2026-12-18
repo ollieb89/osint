@@ -232,6 +232,9 @@
             <p class="text-xs text-slate-400 mt-0.5">Automatische correlatie over Gemini Grounding, GDELT 2.0 (Direct/JSONP/Proxy), Google News RSS en OpenSky West-Afrika corridor.</p>
           </div>
           <div class="flex items-center gap-2">
+            <button onclick="sendTelegramBriefing()" id="btn-tg-briefing" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition">
+              Stuur Telegram Briefing
+            </button>
             <button onclick="toggleDiagnostics()" class="px-3 py-1.5 rounded-lg bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-xs font-mono text-slate-300 transition">
               Netwerk-Diagnostiek
             </button>
@@ -716,9 +719,12 @@
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 class="text-base font-bold text-white">10 Kritieke Inlichtingengaten (7 Basis + 3 Ghana/Tema)</h2>
-            <p class="text-xs text-slate-400 mt-0.5">Werk status en analistennotities direct bij (opgeslagen in localStorage) en start OSINT-pivots met één klik.</p>
+            <p class="text-xs text-slate-400 mt-0.5">Opgeslagen in PostgreSQL (gesynchroniseerd op alle apparaten). Scan direct door jouw 49 Drive-documenten + GDELT + Google News RSS.</p>
           </div>
-          <div class="flex items-center gap-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <button id="btn-scan-all-gaps" onclick="scanAllOpenGaps()" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition shadow-lg shadow-cyan-950/50">
+              Scan alle open gaten
+            </button>
             <div class="text-right">
               <div class="text-xs font-mono text-cyan-300 font-bold" id="gaps-progress-text">0 / 10 Gesloten (0%)</div>
               <div class="w-44 h-2 bg-obsidian rounded-full overflow-hidden border border-borderSubtle mt-1">
@@ -1028,11 +1034,27 @@
       <div class="bg-surface border border-borderSubtle rounded-xl overflow-hidden">
         <div class="p-4 border-b border-borderSubtle flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 class="text-sm font-bold text-white">Actieve Maritieme Watchlist (Check #2 — 17 dec 2026)</h3>
+            <h3 class="text-sm font-bold text-white">Actieve Maritieme Watchlist (PostgreSQL)</h3>
             <p class="text-xs text-slate-400">Monitoren op omvlagging naar Comoren/Gambia, verkoop aan nieuwe West-Afrikaanse BV's en loitering bij Freetown.</p>
           </div>
-          <span class="text-[11px] font-mono text-slate-400">Tunaryan (Flensburg) • Nisa ISM (Gaziantep, IMO 5769918)</span>
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] font-mono text-slate-400 hidden sm:inline">Tunaryan • Nisa ISM</span>
+            <button onclick="document.getElementById('vessel-add-form').classList.toggle('hidden')" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition">
+              + Schip toevoegen / bijwerken
+            </button>
+          </div>
         </div>
+        <form id="vessel-add-form" onsubmit="saveVesselForm(event)" class="hidden p-3 bg-obsidian/70 border-b border-borderSubtle grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
+          <div><label class="block text-[10px] text-slate-400 mb-0.5">IMO *</label><input id="vs-imo" required pattern="[a-zA-Z0-9_-]+" placeholder="8812899" class="w-full bg-surface border border-borderSubtle rounded px-2 py-1 text-xs text-white font-mono"></div>
+          <div><label class="block text-[10px] text-slate-400 mb-0.5">MMSI</label><input id="vs-mmsi" placeholder="630001325" class="w-full bg-surface border border-borderSubtle rounded px-2 py-1 text-xs text-white font-mono"></div>
+          <div><label class="block text-[10px] text-slate-400 mb-0.5">Naam *</label><input id="vs-name" required placeholder="SCHIPNAAM" class="w-full bg-surface border border-borderSubtle rounded px-2 py-1 text-xs text-white"></div>
+          <div><label class="block text-[10px] text-slate-400 mb-0.5">Vlag</label><input id="vs-flag" placeholder="Sierra Leone" class="w-full bg-surface border border-borderSubtle rounded px-2 py-1 text-xs text-white"></div>
+          <div><label class="block text-[10px] text-slate-400 mb-0.5">Positie / Status</label><input id="vs-loc" placeholder="Dakar Anch." class="w-full bg-surface border border-borderSubtle rounded px-2 py-1 text-xs text-white"></div>
+          <div class="flex gap-1.5">
+            <select id="vs-risk" class="bg-surface border border-borderSubtle rounded px-1.5 py-1 text-xs text-white font-mono"><option value="B2">B2</option><option value="F6">F6</option><option value="A1">A1</option><option value="MONITOR">MONITOR</option></select>
+            <button type="submit" class="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Opslaan</button>
+          </div>
+        </form>
         <div class="overflow-x-auto">
           <table class="w-full text-left border-collapse text-xs">
             <thead>
@@ -1312,9 +1334,14 @@
               <h2 class="text-sm font-bold text-white">OSINT Monitoring Logboek</h2>
               <p class="text-xs text-slate-400">Chronologisch overzicht van alle uitgevoerde controlerondes.</p>
             </div>
-            <button onclick="logLiveCheckToLogbook()" class="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition">
-              + Log Huidige Stand
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="sendTelegramBriefing()" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition">
+                Telegram Briefing
+              </button>
+              <button onclick="logLiveCheckToLogbook()" class="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition">
+                + Log Huidige Stand
+              </button>
+            </div>
           </div>
           <div id="logbook-list" class="space-y-3">
         <div class="p-3.5 rounded-xl bg-obsidian border border-borderSubtle space-y-1.5">
@@ -2055,12 +2082,19 @@
       showToast('Instellingen opgeslagen.', 'success');
     }
 
-    function cycleStoplicht() {
+    async function cycleStoplicht() {
       const order = ['GROEN', 'ORANJE', 'ROOD'];
       const next = order[(order.indexOf(appState.stoplicht) + 1) % order.length];
       appState.stoplicht = next;
       saveState();
       renderStoplicht();
+      try {
+        await fetchWithTimeout('/api/state/stoplicht', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ stoplicht: next })
+        }, 5000);
+      } catch (e) {}
       showToast(`Stoplichtstatus gewijzigd naar ${next}`, next === 'ROOD' ? 'error' : next === 'ORANJE' ? 'warn' : 'success');
     }
 
@@ -2333,7 +2367,18 @@
       const btn = document.getElementById('btn-run-check');
       btn.disabled = true;
       btn.classList.add('opacity-60');
-      logConsole('Start volledige 4-laags OSINT-check...', 'INFO');
+      logConsole('Start volledige server + 4-laags OSINT-check...', 'INFO');
+
+      // v4.5-selfhosted: Trigger echte server-side check (RSS + GDELT + OpenSky + Drive)
+      try {
+        const srvRes = await fetchWithTimeout('/api/run-check', { method: 'POST' }, 30000);
+        if (srvRes.ok) {
+          const srvData = await srvRes.json().catch(() => ({}));
+          logConsole(`Server-side OSINT-check voltooid (${(srvData.jobs || []).join(', ')}).`, 'OK');
+        }
+      } catch (e) {
+        logConsole('Server-side /api/run-check niet bereikbaar; browserlagen lopen door.', 'WARN');
+      }
 
       const [r0, r1, r2, r3, r4] = await Promise.all([
         fetchLayer0Server(), // v4.5-selfhosted: Laag 0
@@ -2355,6 +2400,14 @@
         badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
         badge.textContent = `LIVE FEED (${combined.length} ITEMS)`;
         lastLiveItems = combined;
+      } else if (r0.length > 0) {
+        badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+        badge.textContent = `SERVER DB (${r0.length}) + BASELINE`;
+        lastLiveItems = [
+          ...r0,
+          ...r4,
+          ...BASELINE_FEED.map(b => ({ title: b.title, source: b.source, url: '', date: '17 dec 2026', snippet: b.summary, layer: 'BASELINE' }))
+        ];
       } else {
         badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30';
         badge.textContent = 'CACHED BASELINE + LAAG 4';
@@ -2366,9 +2419,10 @@
 
       runAutoCorrelator(lastLiveItems);
       renderLiveFeed(lastLiveItems);
+      loadLogbookFromServer();
       btn.disabled = false;
       btn.classList.remove('opacity-60');
-      showToast('4-laags OSINT-check voltooid.', 'success');
+      showToast('Server + 4-laags OSINT-check voltooid.', 'success');
     }
 
     async function testConnections() {
@@ -2481,18 +2535,221 @@
       container.innerHTML = html || '<div class="p-6 text-center text-xs text-slate-500 bg-surface rounded-xl border border-borderSubtle">Geen resultaten gevonden voor deze filter/zoekopdracht.</div>';
     }
 
-    function updateGapField(id, field, value) {
+    // v4.5-selfhosted: Operational Action Engine (PostgreSQL + Scans + Telegram)
+    let maritimeWatchlist = JSON.parse(JSON.stringify(MARITIME_WATCHLIST));
+
+    function normalizeVaultRow(v) {
+      return {
+        id: v.id,
+        title: v.title || '',
+        type: v.item_type || v.type || 'Geverifieerd Feit',
+        url: v.url || '',
+        timestamp: v.created_at || v.timestamp || '',
+        admiralty: v.admiralty || 'B2',
+        desc: v.description !== undefined ? v.description : (v.desc || ''),
+        hash: v.sha256_hash || v.hash || ''
+      };
+    }
+
+    async function loadStateFromServer() {
+      try {
+        const res = await fetchWithTimeout('/api/state', {}, 5000);
+        if (!res.ok) return;
+        const st = await res.json();
+        if (st.stoplicht) {
+          appState.stoplicht = st.stoplicht;
+          saveState();
+          renderStoplicht();
+        }
+      } catch (e) {}
+    }
+
+    async function loadGapsFromServer() {
+      try {
+        const res = await fetchWithTimeout('/api/gaps', {}, 6000);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.gaps) && data.gaps.length > 0) {
+          appState.gaps = data.gaps;
+          saveState();
+          renderGaps();
+        }
+      } catch (e) {}
+    }
+
+    async function loadVesselsFromServer() {
+      try {
+        const res = await fetchWithTimeout('/api/vessels', {}, 5000);
+        if (!res.ok) return;
+        const rows = await res.json();
+        if (Array.isArray(rows) && rows.length > 0) {
+          maritimeWatchlist = rows.map(r => ({
+            imo: r.imo,
+            mmsi: r.mmsi || '',
+            name: r.name,
+            flag: r.flag || '',
+            status: r.last_known_location || '',
+            admiralty: r.risk_level || 'MONITOR'
+          }));
+          renderMaritimeTable();
+        }
+      } catch (e) {}
+    }
+
+    async function loadVaultFromServer() {
+      try {
+        const res = await fetchWithTimeout('/api/vault', {}, 5000);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.items)) {
+          appState.vault = data.items.map(normalizeVaultRow);
+          saveState();
+          renderVault();
+        }
+      } catch (e) {}
+    }
+
+    async function loadLogbookFromServer() {
+      try {
+        const res = await fetchWithTimeout('/api/logbook?limit=40', {}, 5000);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.entries) && data.entries.length > 0) {
+          appState.logbook = data.entries.map(e => ({
+            id: 'srv-' + e.id,
+            title: `${e.trigger_type || 'CHECK'} — ${e.ran_at ? String(e.ran_at).substring(0, 16).replace('T', ' ') + ' UTC' : ''}`,
+            status: e.stoplicht_status || 'ORANJE',
+            summary: e.summary || ''
+          }));
+          saveState();
+          renderLogbook();
+        }
+      } catch (e) {}
+    }
+
+    async function loadOperationalStateFromServer() {
+      await Promise.all([
+        loadStateFromServer(),
+        loadGapsFromServer(),
+        loadVesselsFromServer(),
+        loadVaultFromServer(),
+        loadLogbookFromServer()
+      ]);
+    }
+
+    async function updateGapField(id, field, value) {
       const gap = appState.gaps.find(g => g.id === id);
       if (!gap) return;
-      gap[field] = value;
+      if (field === 'scan_queries') {
+        const arr = String(value || '').split(/\n|,/).map(x => x.trim()).filter(Boolean).slice(0, 8);
+        gap.scan_queries = arr;
+      } else {
+        gap[field] = value;
+      }
       saveState();
       renderGapsProgress();
+      try {
+        const payload = field === 'scan_queries' ? { scan_queries: gap.scan_queries } : { [field]: value };
+        const res = await fetchWithTimeout(`/api/gaps/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }, 6000);
+        if (res.ok) showToast(`Gat #${id} opgeslagen in PostgreSQL.`, 'success');
+      } catch (e) {}
+    }
+
+    async function scanSingleGap(id) {
+      const btn = document.getElementById(`btn-scan-gap-${id}`);
+      if (btn) btn.disabled = true;
+      showToast(`Gat #${id} wordt gescand (Drive + GDELT + RSS)...`, 'info');
+      try {
+        const res = await fetchWithTimeout(`/api/gaps/${encodeURIComponent(id)}/scan`, { method: 'POST' }, 60000);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+        showToast(`Gat #${id}: ${body.new_findings} nieuwe treffers (${body.drive_hits} Drive, ${body.live_hits} live).`, body.new_findings > 0 ? 'success' : 'info');
+        await loadGapsFromServer();
+      } catch (err) {
+        showToast(`Scan gat #${id} mislukt: ${err.message}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function scanAllOpenGaps() {
+      const btn = document.getElementById('btn-scan-all-gaps');
+      if (btn) btn.disabled = true;
+      showToast('Alle open inlichtingengaten worden gescand...', 'info');
+      try {
+        const res = await fetchWithTimeout('/api/gaps/scan-all', { method: 'POST' }, 180000);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+        showToast(`Scan klaar: ${body.scanned_gaps} gaten, ${body.new_findings} nieuwe treffers (${body.alerts_sent} Telegram-alerts).`, 'success');
+        await loadGapsFromServer();
+      } catch (err) {
+        showToast(`Scan open gaten mislukt: ${err.message}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function promoteFinding(findingId) {
+      try {
+        const res = await fetchWithTimeout(`/api/findings/${encodeURIComponent(findingId)}/promote`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ admiralty: 'B2', item_type: 'Geverifieerd Feit' })
+        }, 8000);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast('Treffer gepromoveerd naar Bewijskluis (SHA-256).', 'success');
+        await Promise.all([loadGapsFromServer(), loadVaultFromServer()]);
+      } catch (err) {
+        showToast(`Promoveren mislukt: ${err.message}`, 'error');
+      }
+    }
+
+    async function ignoreFinding(findingId) {
+      try {
+        const res = await fetchWithTimeout(`/api/findings/${encodeURIComponent(findingId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'GENEGEERD' })
+        }, 6000);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast('Treffer genegeerd.', 'info');
+        await loadGapsFromServer();
+      } catch (err) {
+        showToast(`Negeren mislukt: ${err.message}`, 'error');
+      }
+    }
+
+    async function sendFindingTelegram(findingId) {
+      try {
+        const res = await fetchWithTimeout(`/api/findings/${encodeURIComponent(findingId)}/telegram`, { method: 'POST' }, 12000);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+        showToast('Treffer verzonden naar Telegram.', 'success');
+      } catch (err) {
+        showToast(`Telegram: ${err.message}`, 'error');
+      }
+    }
+
+    async function sendTelegramBriefing() {
+      showToast('Telegram briefing versturen...', 'info');
+      try {
+        const res = await fetchWithTimeout('/api/telegram/briefing', { method: 'POST' }, 15000);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+        showToast('Operationele briefing verzonden via Telegram.', 'success');
+      } catch (err) {
+        showToast(`Telegram: ${err.message}`, 'error');
+      }
     }
 
     function renderGapsProgress() {
       const closed = appState.gaps.filter(g => g.status === 'Gesloten').length;
       const total = appState.gaps.length;
-      const pct = Math.round((closed / total) * 100);
+      const pct = total ? Math.round((closed / total) * 100) : 0;
       document.getElementById('gaps-progress-text').textContent = `${closed} / ${total} Gesloten (${pct}%)`;
       document.getElementById('gaps-progress-bar').style.width = `${pct}%`;
       document.getElementById('nav-gaps-badge').textContent = total - closed;
@@ -2506,27 +2763,78 @@
         HOOG: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
         GEMIDDELD: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
       };
-      container.innerHTML = appState.gaps.map(g => `
+      const srcColors = {
+        DRIVE: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+        GDELT: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+        RSS: 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+      };
+      container.innerHTML = appState.gaps.map(g => {
+        const queriesStr = Array.isArray(g.scan_queries) ? g.scan_queries.join(', ') : '';
+        const findings = Array.isArray(g.findings) ? g.findings : [];
+        const newCount = Number(g.new_count || 0);
+        const lastScan = g.last_scanned_at ? String(g.last_scanned_at).substring(0, 16).replace('T', ' ') + ' UTC' : 'Nog niet gescand';
+        const pivots = Array.isArray(g.pivots) ? g.pivots : [];
+        return `
         <div class="bg-surface border border-borderSubtle rounded-xl p-4 space-y-3 flex flex-col justify-between">
           <div class="space-y-2">
-            <div class="flex items-start justify-between gap-2">
-              <div class="flex items-center gap-2">
-                <span class="font-mono text-xs font-bold text-slate-500">#${g.id}</span>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono text-xs font-bold text-slate-500">#${Number(g.id)}</span>
                 <span class="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${prioColors[g.priority] || ''}">${escapeHtml(g.priority)}</span>
+                ${newCount > 0 ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">${newCount} NIEUW</span>` : ''}
               </div>
-              <select onchange="updateGapField(${g.id}, 'status', this.value)" class="bg-obsidian border border-borderSubtle rounded-lg px-2 py-1 text-[11px] font-semibold text-white">
-                ${['Open', 'In Onderzoek', 'Gedeeltelijk', 'Gesloten'].map(s => `<option value="${s}" ${g.status === s ? 'selected' : ''}>${s}</option>`).join('')}
-              </select>
+              <div class="flex items-center gap-1.5">
+                <button id="btn-scan-gap-${Number(g.id)}" onclick="scanSingleGap(${Number(g.id)})" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold transition">
+                  Scan dit gat
+                </button>
+                <select onchange="updateGapField(${Number(g.id)}, 'status', this.value)" class="bg-obsidian border border-borderSubtle rounded-lg px-2 py-1 text-[11px] font-semibold text-white">
+                  ${['Open', 'In Onderzoek', 'Gedeeltelijk', 'Gesloten'].map(s => `<option value="${s}" ${g.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+                </select>
+              </div>
             </div>
             <h3 class="text-xs font-bold text-white">${escapeHtml(g.title)}</h3>
             <p class="text-[11px] text-slate-400">${escapeHtml(g.why)}</p>
-            <textarea onchange="updateGapField(${g.id}, 'notes', this.value)" rows="2" placeholder="Analistennotities..." class="w-full bg-obsidian border border-borderSubtle rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500">${escapeHtml(g.notes)}</textarea>
+            <textarea onchange="updateGapField(${Number(g.id)}, 'notes', this.value)" rows="2" placeholder="Analistennotities..." class="w-full bg-obsidian border border-borderSubtle rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500">${escapeHtml(g.notes || '')}</textarea>
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-[10px] font-mono text-slate-500">
+                <span>Zoekqueries (komma-gescheiden)</span>
+                <span>Laatste scan: ${escapeHtml(lastScan)}</span>
+              </div>
+              <input type="text" value="${escapeHtml(queriesStr)}" onchange="updateGapField(${Number(g.id)}, 'scan_queries', this.value)" placeholder="zoekterm 1, zoekterm 2..." class="w-full bg-obsidian border border-borderSubtle rounded px-2 py-1 text-[11px] font-mono text-cyan-200 focus:outline-none focus:border-cyan-500">
+            </div>
+            ${findings.length > 0 ? `
+              <div class="pt-2 border-t border-borderSubtle/70 space-y-1.5">
+                <div class="text-[10px] font-mono uppercase tracking-wider text-slate-400">Gevonden treffers (${findings.length})</div>
+                <div class="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                  ${findings.slice(0, 8).map(f => {
+                    const safeUrl = typeof f.url === 'string' && /^https?:\/\//i.test(f.url) ? f.url : '';
+                    return `
+                    <div class="p-2 rounded-lg bg-obsidian border border-borderSubtle space-y-1">
+                      <div class="flex flex-wrap items-center justify-between gap-1">
+                        <div class="flex items-center gap-1.5">
+                          <span class="text-[9px] font-mono px-1.5 py-0.5 rounded border ${srcColors[f.source_type] || ''}">${escapeHtml(f.source_type)}</span>
+                          <span class="text-[9px] font-mono text-slate-400">${escapeHtml(f.severity)} • ${escapeHtml(f.status)}</span>
+                        </div>
+                        <div class="flex items-center gap-1">
+                          ${f.doc_id ? `<button onclick="openDocumentReader(${Number(f.doc_id)})" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-cyan-300">Lees doc</button>` : (safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-cyan-300">Open ↗</a>` : '')}
+                          <button onclick="promoteFinding(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-[10px] text-emerald-300" title="Zet in Bewijskluis">→ Kluis</button>
+                          <button onclick="sendFindingTelegram(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-cyan-600/20 hover:bg-cyan-600/30 text-[10px] text-cyan-300" title="Stuur naar Telegram">TG</button>
+                          <button onclick="ignoreFinding(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-slate-800 hover:text-rose-400 text-[10px] text-slate-400" title="Negeer">✕</button>
+                        </div>
+                      </div>
+                      <div class="text-[11px] font-semibold text-white">${escapeHtml(f.title)}</div>
+                      ${f.snippet ? `<div class="text-[10px] text-slate-400 line-clamp-2">${formatHighlightedSnippet(f.snippet)}</div>` : ''}
+                    </div>`;
+                  }).join('')}
+                </div>
+              </div>
+            ` : ''}
           </div>
           <div class="flex flex-wrap gap-1.5 pt-1">
-            ${g.pivots.map(p => `<a href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[10px] font-mono text-cyan-300 transition">${escapeHtml(p.label)} ↗</a>`).join('')}
+            ${pivots.map(p => (typeof p.url === 'string' && /^https?:\/\//i.test(p.url)) ? `<a href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[10px] font-mono text-cyan-300 transition">${escapeHtml(p.label)} ↗</a>` : '').join('')}
           </div>
-        </div>
-      `).join('');
+        </div>`;
+      }).join('');
       renderGapsProgress();
     }
 
@@ -2553,20 +2861,59 @@
 
     function renderMaritimeTable() {
       const tbody = document.getElementById('maritime-table-body');
-      tbody.innerHTML = MARITIME_WATCHLIST.map(s => `
+      tbody.innerHTML = maritimeWatchlist.map(s => `
         <tr class="hover:bg-surfaceLight/30 transition">
           <td class="py-3 px-4 font-bold text-white">${escapeHtml(s.name)}</td>
-          <td class="py-3 px-4 font-mono text-cyan-300">IMO ${escapeHtml(s.imo)}<br/><span class="text-slate-500 text-[10px]">MMSI ${escapeHtml(s.mmsi)}</span></td>
+          <td class="py-3 px-4 font-mono text-cyan-300">IMO ${escapeHtml(s.imo)}<br/><span class="text-slate-500 text-[10px]">MMSI ${escapeHtml(s.mmsi || '—')}</span></td>
           <td class="py-3 px-4 text-slate-300">${escapeHtml(s.flag)}</td>
           <td class="py-3 px-4 text-slate-300 max-w-md">${escapeHtml(s.status)}</td>
           <td class="py-3 px-4"><span class="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded ${s.admiralty === 'F6' ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'}">[${escapeHtml(s.admiralty)}]</span></td>
           <td class="py-3 px-4 text-right whitespace-nowrap space-x-1">
-            <a href="https://www.vesselfinder.com/vessels/details/${escapeHtml(s.imo)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[11px] font-mono text-cyan-300">VF ↗</a>
-            <a href="https://www.marinetraffic.com/en/ais/details/ships/imo:${escapeHtml(s.imo)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[11px] font-mono text-cyan-300">MT ↗</a>
+            <a href="https://www.vesselfinder.com/vessels/details/${encodeURIComponent(s.imo)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[11px] font-mono text-cyan-300">VF ↗</a>
+            <a href="https://www.marinetraffic.com/en/ais/details/ships/imo:${encodeURIComponent(s.imo)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[11px] font-mono text-cyan-300">MT ↗</a>
             <a href="https://www.equasis.org/" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[11px] font-mono text-slate-300">Equasis ↗</a>
+            <button onclick="deleteVessel('${escapeHtml(s.imo)}')" class="px-1.5 py-1 rounded bg-obsidian border border-borderSubtle hover:text-rose-400 text-[11px] font-mono text-slate-500" title="Verwijder uit watchlist">✕</button>
           </td>
         </tr>
       `).join('');
+    }
+
+    async function saveVesselForm(e) {
+      e.preventDefault();
+      const payload = {
+        imo: document.getElementById('vs-imo').value.trim(),
+        mmsi: document.getElementById('vs-mmsi').value.trim() || null,
+        name: document.getElementById('vs-name').value.trim(),
+        flag: document.getElementById('vs-flag').value.trim(),
+        last_known_location: document.getElementById('vs-loc').value.trim(),
+        risk_level: document.getElementById('vs-risk').value
+      };
+      try {
+        const res = await fetchWithTimeout('/api/vessels', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }, 6000);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        document.getElementById('vessel-add-form').reset();
+        document.getElementById('vessel-add-form').classList.add('hidden');
+        showToast(`Schip ${payload.name} opgeslagen in watchlist.`, 'success');
+        await loadVesselsFromServer();
+      } catch (err) {
+        showToast(`Schip opslaan mislukt: ${err.message}`, 'error');
+      }
+    }
+
+    async function deleteVessel(imo) {
+      if (!confirm(`Schip IMO ${imo} uit watchlist verwijderen?`)) return;
+      try {
+        const res = await fetchWithTimeout(`/api/vessels/${encodeURIComponent(imo)}`, { method: 'DELETE' }, 6000);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast(`Schip IMO ${imo} verwijderd.`, 'info');
+        await loadVesselsFromServer();
+      } catch (err) {
+        showToast(`Verwijderen mislukt: ${err.message}`, 'error');
+      }
     }
 
     // =========================================================================
@@ -2586,28 +2933,41 @@
       const url = document.getElementById('ev-url').value.trim();
       const desc = document.getElementById('ev-desc').value.trim();
       const admiralty = document.getElementById('ev-source-rel').value + document.getElementById('ev-info-cred').value;
-      const timestamp = new Date().toISOString();
-      const hash = await computeSha256(`${title}|${url}|${timestamp}|${desc}`);
 
-      appState.vault.unshift({
-        id: 'ev-' + Date.now(),
-        title,
-        type,
-        url,
-        timestamp,
-        admiralty,
-        desc,
-        hash
-      });
-      saveState();
-      document.getElementById('vault-form').reset();
-      updateAdmiraltyPreview();
-      renderVault();
-      showToast('Bewijsstuk opgeslagen met SHA-256 Chain-of-Custody hash.', 'success');
+      try {
+        const res = await fetchWithTimeout('/api/vault', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title, item_type: type, url: url || null, admiralty, description: desc })
+        }, 6000);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        document.getElementById('vault-form').reset();
+        updateAdmiraltyPreview();
+        await loadVaultFromServer();
+        showToast('Bewijsstuk opgeslagen in PostgreSQL met SHA-256 hash.', 'success');
+      } catch (err) {
+        const timestamp = new Date().toISOString();
+        const hash = await computeSha256(`${title}|${url}|${timestamp}|${desc}`);
+        appState.vault.unshift({ id: 'ev-' + Date.now(), title, type, url, timestamp, admiralty, desc, hash });
+        saveState();
+        document.getElementById('vault-form').reset();
+        updateAdmiraltyPreview();
+        renderVault();
+        showToast('Bewijsstuk lokaal opgeslagen (server niet bereikbaar).', 'warn');
+      }
     }
 
-    function deleteEvidence(id) {
-      appState.vault = appState.vault.filter(v => v.id !== id);
+    async function deleteEvidence(id) {
+      if (typeof id === 'number' || /^\d+$/.test(String(id))) {
+        try {
+          const res = await fetchWithTimeout(`/api/vault/${encodeURIComponent(id)}`, { method: 'DELETE' }, 6000);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          await loadVaultFromServer();
+          showToast('Bewijsstuk verwijderd uit PostgreSQL.', 'info');
+          return;
+        } catch (err) {}
+      }
+      appState.vault = appState.vault.filter(v => String(v.id) !== String(id));
       saveState();
       renderVault();
       showToast('Bewijsstuk verwijderd.', 'info');
@@ -2636,7 +2996,7 @@
           </div>
           <div class="text-xs font-bold text-white">${escapeHtml(v.title)}</div>
           <p class="text-[11px] text-slate-300 leading-relaxed">${escapeHtml(v.desc)}</p>
-          ${v.url ? `<div class="text-[11px] font-mono truncate"><a href="${escapeHtml(v.url)}" target="_blank" rel="noopener noreferrer" class="text-cyan-400 hover:underline">${escapeHtml(v.url)} ↗</a></div>` : ''}
+          ${typeof v.url === 'string' && /^https?:\/\//i.test(v.url) ? `<div class="text-[11px] font-mono truncate"><a href="${escapeHtml(v.url)}" target="_blank" rel="noopener noreferrer" class="text-cyan-400 hover:underline">${escapeHtml(v.url)} ↗</a></div>` : ''}
           <div class="pt-1.5 border-t border-borderSubtle/60 flex items-center justify-between gap-2">
             <span class="font-mono text-[10px] text-slate-500 truncate">SHA-256: ${escapeHtml(v.hash)}</span>
             <button onclick="copyTextToClipboard('${escapeHtml(v.hash)}', 'SHA-256 hash gekopieerd')" class="shrink-0 text-[10px] font-mono text-cyan-400 hover:text-cyan-300">Kopieer Hash</button>
@@ -2675,16 +3035,25 @@
       `).join('');
     }
 
-    function logLiveCheckToLogbook() {
+    async function logLiveCheckToLogbook() {
       const num = appState.logbook.length + 1;
       const nowUtc = new Date().toISOString().substring(0, 16).replace('T', ' ') + ' UTC';
       const count = lastLiveItems.length;
-      appState.logbook.unshift({
-        id: 'check-' + Date.now(),
-        title: `Check #${num} — ${nowUtc}`,
-        status: appState.stoplicht,
-        summary: `Geautomatiseerde controleronde uitgevoerd via Command Center v4.5 (${count} live/baseline items gescand). Openstaande inlichtingengaten: ${appState.gaps.filter(g => g.status !== 'Gesloten').length}/10.`
-      });
+      const summary = `Handmatige controleronde via Command Center v4.5 (${count} live/baseline items). Open gaten: ${appState.gaps.filter(g => g.status !== 'Gesloten').length}/${appState.gaps.length}.`;
+      try {
+        const res = await fetchWithTimeout('/api/logbook', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trigger_type: 'MANUAL', stoplicht_status: appState.stoplicht, summary })
+        }, 6000);
+        if (res.ok) {
+          await loadLogbookFromServer();
+          document.getElementById('kpi-last-check').textContent = `${nowUtc}`;
+          showToast('Controleronde opgeslagen in PostgreSQL logboek.', 'success');
+          return;
+        }
+      } catch (e) {}
+      appState.logbook.unshift({ id: 'check-' + Date.now(), title: `Check #${num} — ${nowUtc}`, status: appState.stoplicht, summary });
       saveState();
       renderLogbook();
       document.getElementById('kpi-last-check').textContent = `Check #${num} — ${nowUtc}`;
@@ -3233,6 +3602,7 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
       updateClocks();
       setInterval(updateClocks, 1000);
       renderAll();
+      loadOperationalStateFromServer();
       loadDriveStatus();
       loadDocumentsFromServer();
       loadDossierFromServer();

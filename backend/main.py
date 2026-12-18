@@ -2,6 +2,7 @@ import logging
 import os
 import json
 import threading
+import time
 import httpx
 import feedparser
 import psycopg2
@@ -14,11 +15,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from apscheduler.schedulers.background import BackgroundScheduler
 
+import actions
 import dossier
 import drive_sync
 
 logger = logging.getLogger(__name__)
 DRIVE_SYNC_LOCK = threading.Lock()
+GAP_SCAN_LOCK = threading.Lock()
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://osint:osintpass@db:5432/crimedesk")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
@@ -40,24 +43,16 @@ app = FastAPI(title="Nederlandse CrimeDesk API v4.5")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=parse_cors_origins(os.getenv("CORS_ORIGINS")),
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
 def get_conn():
     return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
 
-def send_alert(message: str):
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        return
-    try:
-        httpx.post(
-            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-            json={"chat_id": TELEGRAM_CHAT_ID, "text": message},
-            timeout=10,
-        )
-    except Exception:
-        pass
+def send_alert(message: str) -> bool:
+    ok, _ = actions.send_telegram_message(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, message)
+    return ok
 
 ORANJE_KEYWORDS = ["arrest", "gearresteerd", "aanhouding", "arrested", "vlucht", "uitlevering",
                    "liberia", "ghana", "bissau", "tema", "duazon"]
@@ -185,75 +180,195 @@ def cron_sync_drive():
         DRIVE_SYNC_LOCK.release()
 
 
-scheduler = BackgroundScheduler()
-scheduler.add_job(cron_fetch_news, "interval", minutes=30, id="news_cron")
-scheduler.add_job(cron_fetch_gdelt, "interval", minutes=30, id="gdelt_cron")
-scheduler.add_job(cron_fetch_aviation, "interval", minutes=15, id="aviation_cron")
-scheduler.add_job(cron_sync_drive, "interval", minutes=30, id="drive_cron")
-
-@app.on_event("startup")
-def startup_event():
+def cron_scan_open_gaps():
+    if not GAP_SCAN_LOCK.acquire(blocking=False):
+        return
     try:
         conn = get_conn()
         try:
             cur = conn.cursor()
             try:
-                try:
-                    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
-                    conn.commit()
-                except Exception:
-                    conn.rollback()  # existing duplicates or DB not ready: keep fallback dedupe
-                cur.execute(
-                    """CREATE TABLE IF NOT EXISTS dossier_items (
-                        id SERIAL PRIMARY KEY,
-                        category VARCHAR(40) NOT NULL,
-                        title TEXT NOT NULL,
-                        summary TEXT NOT NULL DEFAULT '',
-                        body TEXT NOT NULL DEFAULT '',
-                        source_name TEXT NOT NULL DEFAULT '',
-                        source_url TEXT,
-                        event_date VARCHAR(40) NOT NULL DEFAULT '',
-                        confidence VARCHAR(20) NOT NULL DEFAULT 'B2',
-                        tags JSONB NOT NULL DEFAULT '[]'::jsonb,
-                        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-                        content_hash VARCHAR(64) NOT NULL UNIQUE,
-                        created_at TIMESTAMPTZ DEFAULT NOW(),
-                        updated_at TIMESTAMPTZ DEFAULT NOW()
-                    )"""
-                )
-                cur.execute("CREATE INDEX IF NOT EXISTS dossier_items_category_idx ON dossier_items(category)")
-                conn.commit()
-                cur.execute(
-                    """CREATE TABLE IF NOT EXISTS dossier_documents (
-                        id SERIAL PRIMARY KEY,
-                        drive_file_id VARCHAR(128) NOT NULL UNIQUE,
-                        name TEXT NOT NULL,
-                        mime_type VARCHAR(255) NOT NULL DEFAULT '',
-                        folder_path TEXT NOT NULL DEFAULT '',
-                        category VARCHAR(40) NOT NULL DEFAULT 'BRON',
-                        web_view_link TEXT,
-                        file_size BIGINT NOT NULL DEFAULT 0,
-                        drive_modified_time TIMESTAMPTZ,
-                        content_sha256 VARCHAR(64) NOT NULL DEFAULT '',
-                        full_text TEXT NOT NULL DEFAULT '',
-                        page_count INTEGER NOT NULL DEFAULT 0,
-                        char_count INTEGER NOT NULL DEFAULT 0,
-                        synced_at TIMESTAMPTZ DEFAULT NOW()
-                    )"""
-                )
-                cur.execute("CREATE INDEX IF NOT EXISTS dossier_documents_category_idx ON dossier_documents(category)")
-                cur.execute(
-                    """CREATE INDEX IF NOT EXISTS dossier_documents_fts_idx ON dossier_documents
-                       USING GIN (to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')))"""
-                )
-                conn.commit()
+                cur.execute("SELECT id FROM intelligence_gaps WHERE status <> 'Gesloten' ORDER BY id")
+                gap_ids = [r["id"] for r in cur.fetchall()]
             finally:
                 cur.close()
         finally:
             conn.close()
+        for gid in gap_ids:
+            try:
+                actions.scan_gap_in_db(
+                    get_conn, gid, classify, send_alert_fn=send_alert, notify_telegram=True
+                )
+            except Exception:
+                logger.exception("Scheduled gap scan failed for gap %s", gid)
+    finally:
+        GAP_SCAN_LOCK.release()
+
+
+scheduler = BackgroundScheduler()
+scheduler.add_job(cron_fetch_news, "interval", minutes=30, id="news_cron")
+scheduler.add_job(cron_fetch_gdelt, "interval", minutes=30, id="gdelt_cron")
+scheduler.add_job(cron_fetch_aviation, "interval", minutes=15, id="aviation_cron")
+scheduler.add_job(cron_sync_drive, "interval", minutes=30, id="drive_cron")
+scheduler.add_job(cron_scan_open_gaps, "interval", minutes=60, id="gaps_cron")
+
+def _run_schema_step(conn, cur, label: str, fn) -> bool:
+    """Execute one schema/seed step in isolation so failures don't roll back earlier steps."""
+    try:
+        fn(cur)
+        conn.commit()
+        return True
     except Exception:
-        pass
-    scheduler.start()
+        conn.rollback()
+        logger.exception("Schema initialization step failed: %s", label)
+        return False
+
+
+def ensure_schema(max_attempts: int = 10, delay: float = 1.0) -> None:
+    """Connect to PostgreSQL (with brief readiness retry) and idempotently create/seed tables."""
+    conn = None
+    attempts = max(1, max_attempts)
+    for attempt in range(1, attempts + 1):
+        try:
+            conn = get_conn()
+            break
+        except psycopg2.OperationalError as exc:
+            if attempt >= attempts:
+                logger.exception("Database unavailable after %d attempts during startup", attempts)
+                return
+            logger.warning("Database not ready (attempt %d/%d): %s", attempt, attempts, exc)
+            if delay > 0:
+                time.sleep(delay)
+        except Exception:
+            logger.exception("Unexpected error connecting to database during startup")
+            return
+
+    if conn is None:
+        return
+
+    def step_events_idx(cur):
+        cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
+
+    def step_dossier_items(cur):
+        cur.execute(
+            """CREATE TABLE IF NOT EXISTS dossier_items (
+                id SERIAL PRIMARY KEY,
+                category VARCHAR(40) NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                source_name TEXT NOT NULL DEFAULT '',
+                source_url TEXT,
+                event_date VARCHAR(40) NOT NULL DEFAULT '',
+                confidence VARCHAR(20) NOT NULL DEFAULT 'B2',
+                tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+                metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+                content_hash VARCHAR(64) NOT NULL UNIQUE,
+                created_at TIMESTAMPTZ DEFAULT NOW(),
+                updated_at TIMESTAMPTZ DEFAULT NOW()
+            )"""
+        )
+        cur.execute("CREATE INDEX IF NOT EXISTS dossier_items_category_idx ON dossier_items(category)")
+
+    def step_dossier_documents(cur):
+        cur.execute(
+            """CREATE TABLE IF NOT EXISTS dossier_documents (
+                id SERIAL PRIMARY KEY,
+                drive_file_id VARCHAR(128) NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                mime_type VARCHAR(255) NOT NULL DEFAULT '',
+                folder_path TEXT NOT NULL DEFAULT '',
+                category VARCHAR(40) NOT NULL DEFAULT 'BRON',
+                web_view_link TEXT,
+                file_size BIGINT NOT NULL DEFAULT 0,
+                drive_modified_time TIMESTAMPTZ,
+                content_sha256 VARCHAR(64) NOT NULL DEFAULT '',
+                full_text TEXT NOT NULL DEFAULT '',
+                page_count INTEGER NOT NULL DEFAULT 0,
+                char_count INTEGER NOT NULL DEFAULT 0,
+                synced_at TIMESTAMPTZ DEFAULT NOW()
+            )"""
+        )
+        cur.execute("CREATE INDEX IF NOT EXISTS dossier_documents_category_idx ON dossier_documents(category)")
+        cur.execute(
+            """CREATE INDEX IF NOT EXISTS dossier_documents_fts_idx ON dossier_documents
+               USING GIN (to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')))"""
+        )
+
+    def step_action_tables(cur):
+        cur.execute(
+            """CREATE TABLE IF NOT EXISTS app_settings (
+                key VARCHAR(64) PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TIMESTAMPTZ DEFAULT NOW()
+            )"""
+        )
+        cur.execute(
+            """CREATE TABLE IF NOT EXISTS intelligence_gaps (
+                id INTEGER PRIMARY KEY,
+                priority VARCHAR(20) NOT NULL DEFAULT 'HOOG',
+                title TEXT NOT NULL,
+                why TEXT NOT NULL DEFAULT '',
+                status VARCHAR(30) NOT NULL DEFAULT 'Open',
+                notes TEXT NOT NULL DEFAULT '',
+                scan_queries JSONB NOT NULL DEFAULT '[]'::jsonb,
+                pivots JSONB NOT NULL DEFAULT '[]'::jsonb,
+                last_scanned_at TIMESTAMPTZ,
+                updated_at TIMESTAMPTZ DEFAULT NOW()
+            )"""
+        )
+        cur.execute(
+            """CREATE TABLE IF NOT EXISTS gap_findings (
+                id SERIAL PRIMARY KEY,
+                gap_id INTEGER NOT NULL REFERENCES intelligence_gaps(id) ON DELETE CASCADE,
+                source_type VARCHAR(20) NOT NULL,
+                title TEXT NOT NULL,
+                snippet TEXT NOT NULL DEFAULT '',
+                url TEXT,
+                doc_id INTEGER,
+                severity VARCHAR(20) NOT NULL DEFAULT 'GROEN',
+                status VARCHAR(20) NOT NULL DEFAULT 'NIEUW',
+                finding_hash VARCHAR(64) NOT NULL UNIQUE,
+                found_at TIMESTAMPTZ DEFAULT NOW()
+            )"""
+        )
+        cur.execute("CREATE INDEX IF NOT EXISTS gap_findings_gap_idx ON gap_findings(gap_id, status)")
+        cur.execute(
+            """CREATE TABLE IF NOT EXISTS evidence_vault (
+                id SERIAL PRIMARY KEY,
+                external_id VARCHAR(64) UNIQUE,
+                title TEXT NOT NULL,
+                item_type VARCHAR(60) NOT NULL DEFAULT 'Geverifieerd Feit',
+                url TEXT,
+                admiralty VARCHAR(10) NOT NULL DEFAULT 'B2',
+                description TEXT NOT NULL DEFAULT '',
+                sha256_hash VARCHAR(64) NOT NULL,
+                created_at TIMESTAMPTZ DEFAULT NOW()
+            )"""
+        )
+
+    def step_seed_defaults(cur):
+        actions.seed_defaults(cur)
+
+    try:
+        cur = conn.cursor()
+        try:
+            _run_schema_step(conn, cur, "osint_events_url_uniq", step_events_idx)
+            _run_schema_step(conn, cur, "dossier_items", step_dossier_items)
+            _run_schema_step(conn, cur, "dossier_documents", step_dossier_documents)
+            if _run_schema_step(conn, cur, "action_engine_tables", step_action_tables):
+                _run_schema_step(conn, cur, "action_engine_seed", step_seed_defaults)
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.on_event("startup")
+def startup_event():
+    ensure_schema()
+    if not scheduler.running:
+        scheduler.start()
 
 @app.get("/api/health")
 def health():
@@ -287,12 +402,19 @@ def get_events(limit: int = Query(50, ge=1, le=200)):
 
 @app.post("/api/run-check")
 def manual_check():
-    for job in (cron_fetch_news, cron_fetch_gdelt, cron_fetch_aviation):
+    jobs_ran = []
+    for name, job in (
+        ("news", cron_fetch_news),
+        ("gdelt", cron_fetch_gdelt),
+        ("aviation", cron_fetch_aviation),
+        ("drive", cron_sync_drive),
+    ):
         try:
             job()
+            jobs_ran.append(name)
         except Exception:
-            pass
-    return {"status": "check_completed"}
+            logger.exception("Manual check job %s failed", name)
+    return {"status": "check_completed", "jobs": jobs_ran}
 
 
 class DossierImportRequest(BaseModel):
@@ -610,3 +732,501 @@ def get_document(doc_id: int):
             cur.close()
     finally:
         conn.close()
+
+
+class StoplichtUpdate(BaseModel):
+    stoplicht: str = Field(..., pattern="^(GROEN|ORANJE|ROOD)$")
+
+
+class GapPatchRequest(BaseModel):
+    status: str | None = None
+    notes: str | None = Field(None, max_length=8000)
+    priority: str | None = None
+    scan_queries: list[str] | None = None
+
+
+class FindingPatchRequest(BaseModel):
+    status: str = Field(..., pattern="^(NIEUW|GEVERIFIEERD|GENEGEERD)$")
+
+
+class FindingPromoteRequest(BaseModel):
+    admiralty: str = Field("B2", pattern="^[A-F][1-6]$")
+    item_type: str = Field("Geverifieerd Feit", min_length=1, max_length=60)
+
+
+class VaultCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=400)
+    item_type: str = Field("Geverifieerd Feit", min_length=1, max_length=60)
+    url: str | None = Field(None, max_length=1000)
+    admiralty: str = Field("B2", pattern="^[A-F][1-6]$")
+    description: str = Field("", max_length=8000)
+
+
+class LogbookCreateRequest(BaseModel):
+    trigger_type: str = Field("MANUAL", max_length=20)
+    stoplicht_status: str = Field("ORANJE", pattern="^(GROEN|ORANJE|ROOD)$")
+    summary: str = Field(..., min_length=1, max_length=2000)
+
+
+class VesselUpsertRequest(BaseModel):
+    imo: str = Field(..., min_length=3, max_length=20, pattern="^[a-zA-Z0-9_-]+$")
+    mmsi: str | None = Field(None, max_length=20)
+    name: str = Field(..., min_length=1, max_length=100)
+    flag: str = Field("", max_length=100)
+    last_known_location: str = Field("", max_length=255)
+    risk_level: str = Field("MONITOR", max_length=20)
+
+
+@app.get("/api/state")
+def get_app_state():
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT value FROM app_settings WHERE key = 'stoplicht'")
+            row = cur.fetchone()
+            stoplicht = row["value"] if row else "ORANJE"
+            return {
+                "stoplicht": stoplicht,
+                "telegram_configured": bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID),
+            }
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.put("/api/state/stoplicht")
+def update_stoplicht(req: StoplichtUpdate):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """INSERT INTO app_settings (key, value, updated_at)
+                   VALUES ('stoplicht', %s, NOW())
+                   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()""",
+                (req.stoplicht,),
+            )
+            conn.commit()
+            return {"stoplicht": req.stoplicht}
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.get("/api/gaps")
+def list_gaps(include_ignored: bool = False):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT * FROM intelligence_gaps ORDER BY id")
+            gaps = cur.fetchall()
+            if include_ignored:
+                cur.execute("SELECT * FROM gap_findings ORDER BY found_at DESC, id DESC")
+            else:
+                cur.execute(
+                    "SELECT * FROM gap_findings WHERE status <> 'GENEGEERD' ORDER BY found_at DESC, id DESC"
+                )
+            findings_rows = cur.fetchall()
+            by_gap: dict[int, list] = {}
+            for f in findings_rows:
+                by_gap.setdefault(int(f["gap_id"]), []).append(f)
+            for g in gaps:
+                g_findings = by_gap.get(int(g["id"]), [])
+                g["findings"] = g_findings[:30]
+                g["new_count"] = sum(1 for x in g_findings if x["status"] == "NIEUW")
+            return {"gaps": gaps}
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.patch("/api/gaps/{gap_id}")
+def patch_gap(gap_id: int, req: GapPatchRequest):
+    updates = []
+    params: list = []
+    if req.status is not None:
+        if req.status not in actions.VALID_GAP_STATUS:
+            raise HTTPException(status_code=422, detail="Ongeldige gat-status.")
+        updates.append("status = %s")
+        params.append(req.status)
+    if req.notes is not None:
+        updates.append("notes = %s")
+        params.append(req.notes)
+    if req.priority is not None:
+        if req.priority not in actions.VALID_GAP_PRIORITY:
+            raise HTTPException(status_code=422, detail="Ongeldige prioriteit.")
+        updates.append("priority = %s")
+        params.append(req.priority)
+    if req.scan_queries is not None:
+        clean_q = [str(q).strip()[:200] for q in req.scan_queries if str(q).strip()][:8]
+        updates.append("scan_queries = %s::jsonb")
+        params.append(json.dumps(clean_q))
+
+    if not updates:
+        raise HTTPException(status_code=422, detail="Geen wijzigingen opgegeven.")
+
+    updates.append("updated_at = NOW()")
+    params.append(gap_id)
+
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                f"UPDATE intelligence_gaps SET {', '.join(updates)} WHERE id = %s RETURNING *",
+                tuple(params),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Inlichtingengat niet gevonden.")
+            conn.commit()
+            return row
+        except HTTPException:
+            raise
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.post("/api/gaps/scan-all")
+def scan_all_open_gaps(notify: bool = True):
+    if not GAP_SCAN_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Gat-scan is al bezig.")
+    try:
+        conn = get_conn()
+        try:
+            cur = conn.cursor()
+            try:
+                cur.execute("SELECT id FROM intelligence_gaps WHERE status <> 'Gesloten' ORDER BY id")
+                gap_ids = [r["id"] for r in cur.fetchall()]
+            finally:
+                cur.close()
+        finally:
+            conn.close()
+
+        results = []
+        total_new = 0
+        total_alerts = 0
+        for gid in gap_ids:
+            res = actions.scan_gap_in_db(
+                get_conn, gid, classify, send_alert_fn=send_alert, notify_telegram=notify
+            )
+            results.append(res)
+            total_new += int(res["new_findings"])
+            total_alerts += int(res["alerts_sent"])
+        return {
+            "status": "ok",
+            "scanned_gaps": len(results),
+            "new_findings": total_new,
+            "alerts_sent": total_alerts,
+            "results": results,
+        }
+    finally:
+        GAP_SCAN_LOCK.release()
+
+
+@app.post("/api/gaps/{gap_id}/scan")
+def scan_single_gap(gap_id: int, notify: bool = True):
+    if not GAP_SCAN_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Gat-scan is al bezig.")
+    try:
+        try:
+            return actions.scan_gap_in_db(
+                get_conn, gap_id, classify, send_alert_fn=send_alert, notify_telegram=notify
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Inlichtingengat niet gevonden.") from exc
+    finally:
+        GAP_SCAN_LOCK.release()
+
+
+@app.patch("/api/findings/{finding_id}")
+def patch_finding(finding_id: int, req: FindingPatchRequest):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "UPDATE gap_findings SET status = %s WHERE id = %s RETURNING *",
+                (req.status, finding_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Treffer niet gevonden.")
+            conn.commit()
+            return row
+        except HTTPException:
+            raise
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.post("/api/findings/{finding_id}/promote")
+def promote_finding_to_vault(finding_id: int, req: FindingPromoteRequest | None = None):
+    body = req or FindingPromoteRequest()
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT * FROM gap_findings WHERE id = %s", (finding_id,))
+            finding = cur.fetchone()
+            if not finding:
+                raise HTTPException(status_code=404, detail="Treffer niet gevonden.")
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+            clean_url = dossier.sanitize_url(finding.get("url"))
+            desc = (finding.get("snippet") or "").replace("<<", "").replace(">>", "")
+            sha = actions.compute_evidence_hash(finding["title"], clean_url, now_iso, desc)
+            ext_id = f"finding-{finding_id}"
+
+            cur.execute(
+                """INSERT INTO evidence_vault
+                       (external_id, title, item_type, url, admiralty, description, sha256_hash, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (external_id) DO UPDATE SET
+                       admiralty = EXCLUDED.admiralty,
+                       item_type = EXCLUDED.item_type
+                   RETURNING *""",
+                (ext_id, finding["title"], body.item_type, clean_url, body.admiralty, desc, sha, now_iso),
+            )
+            vault_row = cur.fetchone()
+            cur.execute("UPDATE gap_findings SET status = 'GEVERIFIEERD' WHERE id = %s", (finding_id,))
+            conn.commit()
+            return vault_row
+        except HTTPException:
+            raise
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.post("/api/findings/{finding_id}/telegram")
+def send_finding_telegram(finding_id: int):
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        raise HTTPException(status_code=503, detail="Telegram is niet geconfigureerd op de server.")
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT * FROM gap_findings WHERE id = %s", (finding_id,))
+            finding = cur.fetchone()
+            if not finding:
+                raise HTTPException(status_code=404, detail="Treffer niet gevonden.")
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+    snippet = (finding.get("snippet") or "").replace("<<", "").replace(">>", "")
+    link_line = f"\n{finding['url']}" if dossier.sanitize_url(finding.get("url")) else ""
+    msg = (
+        f"[GAT #{finding['gap_id']} • {finding['severity']}] {finding['source_type']}\n"
+        f"{finding['title']}\n{snippet[:400]}{link_line}"
+    )
+    ok, err = actions.send_telegram_message(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, msg)
+    if not ok:
+        raise HTTPException(status_code=502, detail=f"Telegram verzenden mislukt ({err}).")
+    return {"status": "sent", "finding_id": finding_id}
+
+
+@app.get("/api/vault")
+def list_vault():
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT * FROM evidence_vault ORDER BY created_at DESC, id DESC")
+            return {"items": cur.fetchall()}
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.post("/api/vault")
+def create_vault_item(req: VaultCreateRequest):
+    now_iso = datetime.now(timezone.utc).isoformat()
+    clean_url = dossier.sanitize_url(req.url)
+    sha = actions.compute_evidence_hash(req.title, clean_url, now_iso, req.description)
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """INSERT INTO evidence_vault
+                       (title, item_type, url, admiralty, description, sha256_hash, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)
+                   RETURNING *""",
+                (req.title.strip(), req.item_type, clean_url, req.admiralty, req.description.strip(), sha, now_iso),
+            )
+            row = cur.fetchone()
+            conn.commit()
+            return row
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.delete("/api/vault/{item_id}")
+def delete_vault_item(item_id: int):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("DELETE FROM evidence_vault WHERE id = %s RETURNING id", (item_id,))
+            if not cur.fetchone():
+                raise HTTPException(status_code=404, detail="Bewijsstuk niet gevonden.")
+            conn.commit()
+            return {"deleted": item_id}
+        except HTTPException:
+            raise
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.get("/api/logbook")
+def list_logbook(limit: int = Query(50, ge=1, le=200)):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT * FROM check_runs ORDER BY ran_at DESC, id DESC LIMIT %s", (limit,))
+            return {"entries": cur.fetchall()}
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.post("/api/logbook")
+def create_logbook_entry(req: LogbookCreateRequest):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """INSERT INTO check_runs (trigger_type, stoplicht_status, summary)
+                   VALUES (%s, %s, %s)
+                   RETURNING *""",
+                (req.trigger_type, req.stoplicht_status, req.summary.strip()),
+            )
+            row = cur.fetchone()
+            conn.commit()
+            return row
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.post("/api/vessels")
+def upsert_vessel(req: VesselUpsertRequest):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """INSERT INTO watchlist_vessels (imo, mmsi, name, flag, last_known_location, risk_level, updated_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, NOW())
+                   ON CONFLICT (imo) DO UPDATE SET
+                       mmsi = EXCLUDED.mmsi,
+                       name = EXCLUDED.name,
+                       flag = EXCLUDED.flag,
+                       last_known_location = EXCLUDED.last_known_location,
+                       risk_level = EXCLUDED.risk_level,
+                       updated_at = NOW()
+                   RETURNING *""",
+                (
+                    req.imo.strip(),
+                    (req.mmsi or "").strip() or None,
+                    req.name.strip(),
+                    req.flag.strip(),
+                    req.last_known_location.strip(),
+                    req.risk_level.strip() or "MONITOR",
+                ),
+            )
+            row = cur.fetchone()
+            conn.commit()
+            return row
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.delete("/api/vessels/{imo}")
+def delete_vessel(imo: str):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("DELETE FROM watchlist_vessels WHERE imo = %s RETURNING imo", (imo,))
+            if not cur.fetchone():
+                raise HTTPException(status_code=404, detail="Schip niet gevonden.")
+            conn.commit()
+            return {"deleted": imo}
+        except HTTPException:
+            raise
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@app.post("/api/telegram/briefing")
+def send_telegram_briefing():
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        raise HTTPException(status_code=503, detail="Telegram is niet geconfigureerd op de server.")
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            text = actions.build_telegram_briefing(cur)
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+    ok, err = actions.send_telegram_message(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, text)
+    if not ok:
+        raise HTTPException(status_code=502, detail=f"Telegram briefing mislukt ({err}).")
+    return {"status": "sent"}

@@ -67,6 +67,53 @@ CREATE INDEX IF NOT EXISTS dossier_documents_category_idx ON dossier_documents(c
 CREATE INDEX IF NOT EXISTS dossier_documents_fts_idx ON dossier_documents
     USING GIN (to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')));
 
+CREATE TABLE IF NOT EXISTS app_settings (
+    key VARCHAR(64) PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS intelligence_gaps (
+    id INTEGER PRIMARY KEY,
+    priority VARCHAR(20) NOT NULL DEFAULT 'HOOG',
+    title TEXT NOT NULL,
+    why TEXT NOT NULL DEFAULT '',
+    status VARCHAR(30) NOT NULL DEFAULT 'Open',
+    notes TEXT NOT NULL DEFAULT '',
+    scan_queries JSONB NOT NULL DEFAULT '[]'::jsonb,
+    pivots JSONB NOT NULL DEFAULT '[]'::jsonb,
+    last_scanned_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS gap_findings (
+    id SERIAL PRIMARY KEY,
+    gap_id INTEGER NOT NULL REFERENCES intelligence_gaps(id) ON DELETE CASCADE,
+    source_type VARCHAR(20) NOT NULL,
+    title TEXT NOT NULL,
+    snippet TEXT NOT NULL DEFAULT '',
+    url TEXT,
+    doc_id INTEGER,
+    severity VARCHAR(20) NOT NULL DEFAULT 'GROEN',
+    status VARCHAR(20) NOT NULL DEFAULT 'NIEUW',
+    finding_hash VARCHAR(64) NOT NULL UNIQUE,
+    found_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS gap_findings_gap_idx ON gap_findings(gap_id, status);
+
+CREATE TABLE IF NOT EXISTS evidence_vault (
+    id SERIAL PRIMARY KEY,
+    external_id VARCHAR(64) UNIQUE,
+    title TEXT NOT NULL,
+    item_type VARCHAR(60) NOT NULL DEFAULT 'Geverifieerd Feit',
+    url TEXT,
+    admiralty VARCHAR(10) NOT NULL DEFAULT 'B2',
+    description TEXT NOT NULL DEFAULT '',
+    sha256_hash VARCHAR(64) NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 INSERT INTO watchlist_vessels (imo, mmsi, name, flag, last_known_location) VALUES
 ('8812899', '630001325', 'RAPTOR', 'Guinee-Bissau', 'Dakar'),
 ('8807337', '667001801', 'SERVAL', 'Sierra Leone', 'Dakar'),
