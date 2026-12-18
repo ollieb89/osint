@@ -558,3 +558,353 @@ def test_drive_and_documents_endpoints(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "get_conn", lambda: fake_conn3)
     assert client.get("/api/documents/1").status_code == 200
     assert client.get("/api/documents/999").status_code == 404
+
+
+def test_actions_hashes_and_telegram_sanitization():
+    import actions
+
+    h1 = actions.compute_finding_hash(1, "DRIVE", "Titel A", "https://x.test/1", 42)
+    h2 = actions.compute_finding_hash(1, "drive", "  titel a  ", "HTTPS://X.TEST/1", 42)
+    assert h1 == h2 and len(h1) == 64
+
+    ev_h = actions.compute_evidence_hash("T", "https://a.test", "2026-12-18T00:00:00Z", "Desc")
+    assert len(ev_h) == 64
+
+    ok, msg = actions.send_telegram_message("", "", "hello")
+    assert ok is False
+
+    class FakeHttp:
+        def __init__(self, status=200, exc=None):
+            self.status = status
+            self.exc = exc
+            self.sent_len = 0
+
+        def post(self, url, json=None, timeout=10):
+            if self.exc:
+                raise self.exc
+            self.sent_len = len(json["text"])
+
+            class R:
+                status_code = self.status
+
+            return R()
+
+    ok2, _ = actions.send_telegram_message("secret-bot-tok", "123", "x" * 5000, http_client=FakeHttp(200))
+    assert ok2 is True
+
+    ok3, err3 = actions.send_telegram_message("secret-bot-tok", "123", "hi", http_client=FakeHttp(403))
+    assert ok3 is False and "secret-bot-tok" not in err3 and "403" in err3
+
+    ok4, err4 = actions.send_telegram_message("secret-bot-tok", "123", "hi", http_client=FakeHttp(exc=RuntimeError("secret-bot-tok leaked")))
+    assert ok4 is False and "secret-bot-tok" not in err4
+
+
+def test_telegram_httpx_logging_never_leaks_token(caplog):
+    import logging
+    import httpx
+    import actions
+
+    actions.configure_http_logging_safety()
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True}))
+    with caplog.at_level(logging.INFO):
+        with httpx.Client(transport=transport) as client:
+            ok, msg = actions.send_telegram_message("secret-bot-tok", "123", "alert", http_client=client)
+    assert ok is True and msg == "ok"
+    assert "secret-bot-tok" not in caplog.text
+
+    # Even if a warning record directly logs a bot URL, filter redacts the token
+    rec = logging.LogRecord(
+        "httpx",
+        logging.WARNING,
+        __file__,
+        1,
+        "HTTP Request: POST https://api.telegram.org/bot%s/sendMessage",
+        ("secret-bot-tok",),
+        None,
+    )
+    filt = actions._TelegramTokenRedactingFilter()
+    assert filt.filter(rec) is True
+    assert "secret-bot-tok" not in rec.getMessage()
+    assert "/bot<REDACTED>/sendMessage" in rec.getMessage()
+
+
+def test_actions_scan_gap_in_db_and_alerts_after_commit(monkeypatch):
+    import actions
+
+    timeline = []
+    monkeypatch.setattr(
+        actions,
+        "search_drive_for_query",
+        lambda cur, q, limit=4: [
+            {"source_type": "DRIVE", "title": "Drive Doc", "snippet": "match <<q1>>", "url": None, "doc_id": 7}
+        ],
+    )
+
+    def fake_gdelt(client, q, limit=4):
+        timeline.append(("gdelt_close_count_before_http", fake_conn.close.call_count))
+        return [
+            {"source_type": "GDELT", "title": "Tema arrestatie live", "snippet": "GDELT", "url": "https://news.test/1", "doc_id": None}
+        ]
+
+    monkeypatch.setattr(actions, "fetch_gdelt_for_query", fake_gdelt)
+    monkeypatch.setattr(actions, "fetch_rss_for_query", lambda client, q, limit=4: [])
+
+    fake_cur = MagicMock()
+    fake_cur.fetchone.side_effect = [
+        {"id": 1, "priority": "KRITIEK", "title": "Gat 1", "scan_queries": ["q1"]},
+        {"id": 10},  # DRIVE inserted
+        {"id": 11},  # GDELT inserted
+    ]
+    fake_conn = MagicMock()
+    fake_conn.cursor.return_value = fake_cur
+
+    alerts = []
+    res = actions.scan_gap_in_db(
+        lambda: fake_conn,
+        1,
+        main.classify,
+        send_alert_fn=lambda m: alerts.append(m) or True,
+        notify_telegram=True,
+    )
+    assert res == {"gap_id": 1, "new_findings": 2, "drive_hits": 1, "live_hits": 1, "alerts_sent": 1}
+    assert len(alerts) == 1 and "GAT #1" in alerts[0]
+    # Phase 1 DB read connection closed BEFORE external HTTP I/O
+    assert timeline == [("gdelt_close_count_before_http", 1)]
+    assert fake_conn.commit.call_count == 2
+    assert fake_cur.close.call_count == 2
+    assert fake_conn.close.call_count == 2
+
+
+def test_actions_query_and_briefing_helpers():
+    import httpx
+    import actions
+
+    cur = MagicMock()
+    cur.fetchall.return_value = [
+        {"id": 5, "name": "Doc.pdf", "category": "BRON", "web_view_link": "https://drive.google.com/file/d/1", "snippet": "<<Tema>>"}
+    ]
+    hits = actions.search_drive_for_query(cur, "Tema", limit=3)
+    assert len(hits) == 1 and hits[0]["source_type"] == "DRIVE" and hits[0]["doc_id"] == 5
+
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(
+            200,
+            json={"articles": [{"title": "Tema bust", "url": "https://news.example/1", "domain": "news.example", "seendate": "20261217T100000Z"}]},
+        )
+        if "gdeltproject.org" in str(req.url)
+        else httpx.Response(
+            200,
+            text='<rss><channel><item><title>RSS hit</title><link>https://rss.example/1</link><pubDate>Thu, 17 Dec 2026</pubDate></item></channel></rss>',
+        )
+    )
+    with httpx.Client(transport=transport) as client:
+        ghits = actions.fetch_gdelt_for_query(client, "Tema", limit=2)
+        rhits = actions.fetch_rss_for_query(client, "Tema", limit=2)
+    assert len(ghits) == 1 and ghits[0]["url"] == "https://news.example/1"
+    assert len(rhits) == 1 and rhits[0]["url"] == "https://rss.example/1"
+
+    brief_cur = MagicMock()
+    brief_cur.fetchone.side_effect = [
+        {"value": "ROOD"},
+        {"total": 10, "closed": 2},
+        {"cnt": 4},
+        {"cnt": 49},
+    ]
+    brief_cur.fetchall.return_value = [{"source": "GDELT", "severity": "ORANJE", "title": "Tema update"}]
+    text = actions.build_telegram_briefing(brief_cur)
+    assert "Stoplicht: ROOD" in text and "8 open / 2 gesloten (4 nieuwe treffers)" in text and "49 documenten" in text
+
+
+def test_action_engine_endpoints(monkeypatch):
+    client = TestClient(main.app)
+
+    # PUT /api/state/stoplicht validation + success
+    assert client.put("/api/state/stoplicht", json={"stoplicht": "BLAUW"}).status_code == 422
+    fake_cur = MagicMock()
+    fake_conn = MagicMock()
+    fake_conn.cursor.return_value = fake_cur
+    monkeypatch.setattr(main, "get_conn", lambda: fake_conn)
+    assert client.put("/api/state/stoplicht", json={"stoplicht": "ROOD"}).status_code == 200
+    fake_conn.commit.assert_called_once()
+
+    # GET /api/gaps + PATCH /api/gaps/1 + POST /api/gaps/1/scan (409 lock, 404, 200)
+    fake_cur2 = MagicMock()
+    fake_cur2.fetchall.side_effect = [
+        [{"id": 1, "priority": "KRITIEK", "title": "G1", "status": "Open"}],
+        [{"id": 5, "gap_id": 1, "status": "NIEUW", "title": "F1"}],
+    ]
+    fake_conn2 = MagicMock()
+    fake_conn2.cursor.return_value = fake_cur2
+    monkeypatch.setattr(main, "get_conn", lambda: fake_conn2)
+    gaps_res = client.get("/api/gaps")
+    assert gaps_res.status_code == 200
+    assert gaps_res.json()["gaps"][0]["new_count"] == 1
+
+    assert client.patch("/api/gaps/1", json={"status": "INVALID"}).status_code == 422
+
+    assert main.GAP_SCAN_LOCK.acquire(blocking=False)
+    try:
+        assert client.post("/api/gaps/1/scan").status_code == 409
+    finally:
+        main.GAP_SCAN_LOCK.release()
+
+    monkeypatch.setattr(main.actions, "scan_gap_in_db", lambda *a, **kw: {"gap_id": 1, "new_findings": 1, "drive_hits": 1, "live_hits": 0, "alerts_sent": 0})
+    assert client.post("/api/gaps/1/scan").status_code == 200
+
+    # POST /api/findings/1/promote + POST/DELETE /api/vault + POST/DELETE /api/vessels
+    fake_cur3 = MagicMock()
+    fake_cur3.fetchone.side_effect = [
+        {"id": 1, "title": "Hit", "url": "https://x.test", "snippet": "<<Hit>> text"},
+        {"id": 99, "title": "Hit", "sha256_hash": "abc"},
+    ]
+    fake_conn3 = MagicMock()
+    fake_conn3.cursor.return_value = fake_cur3
+    monkeypatch.setattr(main, "get_conn", lambda: fake_conn3)
+    prom = client.post("/api/findings/1/promote", json={"admiralty": "A1"})
+    assert prom.status_code == 200
+    fake_conn3.commit.assert_called_once()
+
+    # Telegram briefing: 503 when unconfigured, 200 when configured
+    monkeypatch.setattr(main, "TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setattr(main, "TELEGRAM_CHAT_ID", "")
+    assert client.post("/api/telegram/briefing").status_code == 503
+
+    monkeypatch.setattr(main, "TELEGRAM_BOT_TOKEN", "tok")
+    monkeypatch.setattr(main, "TELEGRAM_CHAT_ID", "123")
+    monkeypatch.setattr(main.actions, "build_telegram_briefing", lambda cur: "Briefing tekst")
+    monkeypatch.setattr(main.actions, "send_telegram_message", lambda t, c, txt: (True, "ok"))
+    assert client.post("/api/telegram/briefing").status_code == 200
+
+
+def test_action_engine_remaining_crud_and_scan_all_endpoints(monkeypatch):
+    client = TestClient(main.app)
+
+    # PATCH /api/gaps/1 (success) and 404
+    c_gap = MagicMock()
+    c_gap.fetchone.side_effect = [{"id": 1, "notes": "Bijgewerkt", "scan_queries": ["q1"]}, None]
+    conn_gap = MagicMock()
+    conn_gap.cursor.return_value = c_gap
+    monkeypatch.setattr(main, "get_conn", lambda: conn_gap)
+    assert client.patch("/api/gaps/1", json={"notes": "Bijgewerkt", "scan_queries": ["q1"]}).status_code == 200
+    assert client.patch("/api/gaps/999", json={"status": "Open"}).status_code == 404
+
+    # POST /api/gaps/999/scan -> 404
+    def raise_missing(*a, **kw):
+        raise KeyError("missing")
+
+    monkeypatch.setattr(main.actions, "scan_gap_in_db", raise_missing)
+    assert client.post("/api/gaps/999/scan").status_code == 404
+
+    # POST /api/gaps/scan-all (handles single gap failure gracefully, returns partial)
+    c_all = MagicMock()
+    c_all.fetchall.return_value = [{"id": 1}, {"id": 2}]
+    conn_all = MagicMock()
+    conn_all.cursor.return_value = c_all
+    monkeypatch.setattr(main, "get_conn", lambda: conn_all)
+
+    def scan_partial(get_conn_fn, gid, *a, **kw):
+        if gid == 2:
+            raise RuntimeError("transient error")
+        return {"gap_id": gid, "new_findings": 3, "drive_hits": 1, "live_hits": 2, "alerts_sent": 1}
+
+    monkeypatch.setattr(main.actions, "scan_gap_in_db", scan_partial)
+    sa = client.post("/api/gaps/scan-all?notify=false")
+    assert sa.status_code == 200
+    body_sa = sa.json()
+    assert body_sa["status"] == "partial" and body_sa["scanned_gaps"] == 1 and len(body_sa["errors"]) == 1
+
+    # PATCH /api/findings/{id} (200 + 404) & POST /api/findings/{id}/telegram (503/404/200)
+    c_find = MagicMock()
+    c_find.fetchone.side_effect = [{"id": 10, "status": "GENEGEERD"}, None, {"id": 10, "gap_id": 1, "severity": "ROOD", "source_type": "GDELT", "title": "Hit", "snippet": "sn", "url": "https://x.test"}, None]
+    conn_find = MagicMock()
+    conn_find.cursor.return_value = c_find
+    monkeypatch.setattr(main, "get_conn", lambda: conn_find)
+    assert client.patch("/api/findings/10", json={"status": "GENEGEERD"}).status_code == 200
+    assert client.patch("/api/findings/999", json={"status": "GENEGEERD"}).status_code == 404
+
+    monkeypatch.setattr(main, "TELEGRAM_BOT_TOKEN", "")
+    assert client.post("/api/findings/10/telegram").status_code == 503
+    monkeypatch.setattr(main, "TELEGRAM_BOT_TOKEN", "tok")
+    monkeypatch.setattr(main, "TELEGRAM_CHAT_ID", "123")
+    monkeypatch.setattr(main.actions, "send_telegram_message", lambda t, c, txt: (True, "ok"))
+    assert client.post("/api/findings/10/telegram").status_code == 200
+    assert client.post("/api/findings/999/telegram").status_code == 404
+
+    # Vault GET/POST/DELETE + Vessels POST/DELETE + Logbook GET/POST
+    c_crud = MagicMock()
+    c_crud.fetchall.side_effect = [[{"id": 1, "title": "V1"}], [{"id": 7, "summary": "ok"}]]
+    c_crud.fetchone.side_effect = [
+        {"id": 2, "title": "V2", "sha256_hash": "0" * 64},
+        {"id": 2},
+        None,
+        {"imo": "9999999", "name": "TEST"},
+        {"imo": "9999999"},
+        None,
+        {"id": 8, "summary": "Check"},
+    ]
+    conn_crud = MagicMock()
+    conn_crud.cursor.return_value = c_crud
+    monkeypatch.setattr(main, "get_conn", lambda: conn_crud)
+    assert client.get("/api/vault").status_code == 200
+    assert client.post("/api/vault", json={"title": "V2"}).status_code == 200
+    assert client.delete("/api/vault/2").status_code == 200
+    assert client.delete("/api/vault/999").status_code == 404
+    assert client.post("/api/vessels", json={"imo": "9999999", "name": "TEST"}).status_code == 200
+    assert client.delete("/api/vessels/9999999").status_code == 200
+    assert client.delete("/api/vessels/1111111").status_code == 404
+    assert client.get("/api/logbook").status_code == 200
+    assert client.post("/api/logbook", json={"summary": "Check"}).status_code == 200
+
+
+def test_seed_defaults_schema_constraints_and_ensure_schema_isolation(monkeypatch):
+    import re
+    import actions
+
+    assert len(actions.DEFAULT_GAPS_SEED) == 10
+    for g in actions.DEFAULT_GAPS_SEED:
+        assert len(g["priority"]) <= 20
+        assert len(g["status"]) <= 30
+
+    assert len(actions.DEFAULT_VAULT_SEED) == 3
+    for v in actions.DEFAULT_VAULT_SEED:
+        assert len(v["external_id"]) <= 64
+        assert len(v["item_type"]) <= 60
+        assert len(v["admiralty"]) <= 10
+        assert re.fullmatch(r"[0-9a-f]{64}", v["sha256_hash"]), f"Invalid sha256 length/format: {v['external_id']}"
+
+    # Verify ensure_schema continues to Action Engine tables + seed even if earlier step fails
+    executed_sql = []
+
+    class FakeCur:
+        def execute(self, sql, params=None):
+            executed_sql.append(sql)
+            if "osint_events_url_uniq" in sql:
+                raise RuntimeError("duplicate index failure")
+
+        def close(self):
+            pass
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCur()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    seeded = []
+    monkeypatch.setattr(main, "get_conn", lambda: FakeConn())
+    monkeypatch.setattr(main.actions, "seed_defaults", lambda cur: seeded.append(True))
+
+    main.ensure_schema(max_attempts=1, delay=0)
+    assert seeded == [True]
+    joined = "\n".join(executed_sql)
+    assert "CREATE TABLE IF NOT EXISTS app_settings" in joined
+    assert "CREATE TABLE IF NOT EXISTS intelligence_gaps" in joined
+    assert "CREATE TABLE IF NOT EXISTS gap_findings" in joined
+    assert "CREATE TABLE IF NOT EXISTS evidence_vault" in joined
