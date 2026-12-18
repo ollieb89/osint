@@ -24,6 +24,7 @@ DRIVE_SYNC_LOCK = threading.Lock()
 GAP_SCAN_LOCK = threading.Lock()
 RUN_CHECK_LOCK = threading.Lock()
 PROGRESS_LOCK = threading.Lock()
+_CHECK_CTX = threading.local()
 
 DRIVE_SYNC_PROGRESS: dict = {
     "running": False,
@@ -186,7 +187,7 @@ def insert_event(cur, source: str, title, url, alerts: list) -> bool:
         alerts.append(f"[{severity}] Nieuwe OSINT-hit:\n{title}\n{url}")
     return True
 
-def cron_fetch_news():
+def cron_fetch_news() -> bool:
     queries = [
         "Jos Leijdekkers",
         "Bolle Jos Sierra Leone",
@@ -196,7 +197,26 @@ def cron_fetch_news():
         "Duazon Liberia",
         "Sierra Leone Bio Adebayor",
     ]
-    total_fetched = 0
+    fetched_entries: list[tuple[str | None, str | None]] = []
+    feed_errors = 0
+    for q in queries:
+        rss_url = f"https://news.google.com/rss/search?q={q.replace(' ', '+')}&hl=nl&gl=NL&ceid=NL:nl"
+        try:
+            resp = httpx.get(rss_url, timeout=10, follow_redirects=True)
+            if resp.status_code != 200:
+                feed_errors += 1
+                continue
+            feed = feedparser.parse(resp.text)
+            for entry in list(feed.entries[:5]):
+                fetched_entries.append((getattr(entry, "title", None), getattr(entry, "link", None)))
+        except Exception:
+            feed_errors += 1
+
+    total_fetched = len(fetched_entries)
+    if total_fetched == 0 and feed_errors == len(queries):
+        _record_layer_status("rss", "WARN", "RSS feeds niet bereikbaar", 0)
+        return False
+
     new_hits = 0
     alerts = []
     try:
@@ -204,18 +224,14 @@ def cron_fetch_news():
         try:
             cur = conn.cursor()
             try:
-                for q in queries:
-                    rss_url = f"https://news.google.com/rss/search?q={q.replace(' ', '+')}&hl=nl&gl=NL&ceid=NL:nl"
-                    feed = feedparser.parse(rss_url)
-                    entries = list(feed.entries[:5])
-                    total_fetched += len(entries)
-                    for entry in entries:
-                        if insert_event(cur, "RSS", getattr(entry, "title", None), getattr(entry, "link", None), alerts):
-                            new_hits += 1
-                cur.execute(
-                    "INSERT INTO check_runs (trigger_type, stoplicht_status, summary) VALUES (%s, %s, %s)",
-                    ("CRON", "GROEN", f"RSS-ronde voltooid: {new_hits} nieuwe berichten."),
-                )
+                for title, link in fetched_entries:
+                    if insert_event(cur, "RSS", title, link, alerts):
+                        new_hits += 1
+                if not getattr(_CHECK_CTX, "in_manual_check", False):
+                    cur.execute(
+                        "INSERT INTO check_runs (trigger_type, stoplicht_status, summary) VALUES (%s, %s, %s)",
+                        ("CRON", "GROEN", f"RSS-ronde voltooid: {new_hits} nieuwe berichten."),
+                    )
                 conn.commit()
             finally:
                 cur.close()
@@ -224,13 +240,15 @@ def cron_fetch_news():
         _record_layer_status("rss", "OK", f"{total_fetched} opgehaald, {new_hits} nieuw", total_fetched)
         for a in alerts:
             send_alert(a)
+        return True
     except Exception as exc:
-        logger.warning("RSS fetch failed: %s", type(exc).__name__)
+        logger.warning("RSS DB store failed: %s", type(exc).__name__)
         _record_layer_status("rss", "WARN", f"RSS fout ({type(exc).__name__})", total_fetched)
+        return False
 
 GDELT_QUERY = '("Jos Leijdekkers" OR "Tema Port" cocaine OR "Sierra Leone" Bio OR "Duazon" Liberia)'
 
-def cron_fetch_gdelt():
+def cron_fetch_gdelt() -> bool:
     try:
         r = httpx.get(
             "https://api.gdeltproject.org/api/v2/doc/doc",
@@ -239,7 +257,7 @@ def cron_fetch_gdelt():
         )
         if r.status_code != 200:
             _record_layer_status("gdelt", "WARN", f"GDELT HTTP {r.status_code}", 0)
-            return
+            return False
         articles = r.json().get("articles") or []
         alerts = []
         new_hits = 0
@@ -258,10 +276,12 @@ def cron_fetch_gdelt():
         _record_layer_status("gdelt", "OK", f"{len(articles)} artikelen, {new_hits} nieuw", len(articles))
         for a in alerts:
             send_alert(a)
+        return True
     except Exception as exc:
         _record_layer_status("gdelt", "WARN", f"GDELT fout ({type(exc).__name__})", 0)
+        return False
 
-def cron_fetch_aviation():
+def cron_fetch_aviation() -> bool:
     url = "https://opensky-network.org/api/states/all?lamin=4.5&lomin=-18.0&lamax=15.5&lomax=1.0"
     try:
         r = httpx.get(url, timeout=15)
@@ -283,10 +303,12 @@ def cron_fetch_aviation():
             finally:
                 conn.close()
             _record_layer_status("aviation", "OK", f"{len(states)} toestellen actief", len(states))
-        else:
-            _record_layer_status("aviation", "WARN", f"OpenSky HTTP {r.status_code}", 0)
+            return True
+        _record_layer_status("aviation", "WARN", f"OpenSky HTTP {r.status_code}", 0)
+        return False
     except Exception:
         _record_layer_status("aviation", "WARN", "OpenSky rate-limit/timeout", 0)
+        return False
 
 def _run_drive_sync_locked(force: bool) -> dict:
     """Execute Google Drive sync while caller holds DRIVE_SYNC_LOCK."""
@@ -326,15 +348,17 @@ def _run_drive_sync_locked(force: bool) -> dict:
         _update_progress(DRIVE_SYNC_PROGRESS, running=False)
 
 
-def cron_sync_drive():
+def cron_sync_drive() -> bool:
     if not GDRIVE_FOLDER_ID or not os.path.isfile(GDRIVE_SERVICE_ACCOUNT_FILE):
-        return
+        return False
     if not DRIVE_SYNC_LOCK.acquire(blocking=False):
-        return
+        return False
     try:
         _run_drive_sync_locked(force=False)
+        return True
     except Exception:
         logger.exception("Scheduled Google Drive sync failed")
+        return False
     finally:
         DRIVE_SYNC_LOCK.release()
 
@@ -596,6 +620,8 @@ def manual_check(jobs: str | None = None):
 
     total_steps = len(selected_names)
     jobs_ran = []
+    jobs_failed = []
+    _CHECK_CTX.in_manual_check = True
     try:
         _update_progress(
             RUN_CHECK_PROGRESS,
@@ -617,9 +643,13 @@ def manual_check(jobs: str | None = None):
                 jobs_completed=list(jobs_ran),
             )
             try:
-                available_jobs[name]()
-                jobs_ran.append(name)
+                res = available_jobs[name]()
+                if res is False:
+                    jobs_failed.append(name)
+                else:
+                    jobs_ran.append(name)
             except Exception:
+                jobs_failed.append(name)
                 logger.exception("Manual check job %s failed", name)
             _update_progress(
                 RUN_CHECK_PROGRESS,
@@ -639,9 +669,10 @@ def manual_check(jobs: str | None = None):
                     cur.execute("SELECT value FROM app_settings WHERE key = 'stoplicht'")
                     st_row = cur.fetchone()
                     st_val = st_row["value"] if isinstance(st_row, dict) and st_row.get("value") else "ORANJE"
+                    note = f" (overgeslagen/waarschuwing: {', '.join(jobs_failed)})" if jobs_failed else ""
                     cur.execute(
                         "INSERT INTO check_runs (trigger_type, stoplicht_status, summary) VALUES (%s, %s, %s)",
-                        ("MANUAL", st_val, f"Server OSINT-check voltooid ({', '.join(jobs_ran)})."),
+                        ("MANUAL", st_val, f"Server OSINT-check voltooid ({', '.join(jobs_ran)}){note}."),
                     )
                     conn.commit()
                 finally:
@@ -659,8 +690,12 @@ def manual_check(jobs: str | None = None):
                         conn.close()
                     except Exception:
                         pass
-        return {"status": "check_completed", "jobs": jobs_ran}
+        resp = {"status": "check_completed", "jobs": jobs_ran}
+        if jobs_failed:
+            resp["jobs_failed"] = jobs_failed
+        return resp
     finally:
+        _CHECK_CTX.in_manual_check = False
         _update_progress(
             RUN_CHECK_PROGRESS,
             running=False,
@@ -1096,13 +1131,21 @@ def get_app_state():
             def _iso(val):
                 return val.isoformat() if hasattr(val, "isoformat") else val
 
+            def _safe_int(val, default: int = 0) -> int:
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    return default
+
             def _merge_layer(name: str, fallback_cnt: int, fallback_detail: str, fallback_ts) -> dict:
                 saved = layer_settings.get(name)
                 if saved:
+                    raw_cnt = saved.get("count")
+                    cnt = _safe_int(raw_cnt, fallback_cnt) if raw_cnt is not None else fallback_cnt
                     return {
                         "status": str(saved.get("status") or "OK"),
                         "detail": str(saved.get("detail") or fallback_detail),
-                        "count": int(saved.get("count") or fallback_cnt),
+                        "count": cnt,
                         "checked_at": saved.get("checked_at") or _iso(fallback_ts),
                     }
                 if fallback_cnt > 0:

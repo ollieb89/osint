@@ -2655,14 +2655,15 @@
           trackLayer('4 (OpenSky)', fetchLayer4OpenSky())
         ]);
 
+        const browserOk = {
+          l1: r1.length > 0,
+          l2: r2.length > 0,
+          l3: r3.length > 0,
+          l4: r4.length > 0 && r4[0]?.source !== 'Laag 4 Fallback'
+        };
         applyServerLayerStatuses(lastServerState?.layers, {
           onlyFallback: true,
-          browserOk: {
-            l1: r1.length > 0,
-            l2: r2.length > 0,
-            l3: r3.length > 0,
-            l4: r4.length > 0 && r4[0]?.source !== 'Laag 4 Fallback'
-          }
+          browserOk
         });
 
         const seenUrls = new Set();
@@ -2696,7 +2697,12 @@
 
         runAutoCorrelator(lastLiveItems);
         renderLiveFeed(lastLiveItems);
-        await Promise.all([loadStateFromServer(), loadLogbookFromServer(), loadGapsFromServer(), loadDriveStatus()]);
+        await Promise.all([
+          loadStateFromServer({ onlyFallback: true, browserOk }),
+          loadLogbookFromServer(),
+          loadGapsFromServer(),
+          loadDriveStatus()
+        ]);
 
         if (!nested) {
           ProgressTracker.finish(`OSINT-check voltooid: ${lastLiveItems.length} feed-items bijgewerkt.`, false, `${lastLiveItems.length} items`);
@@ -2881,7 +2887,12 @@
       try {
         const d = new Date(isoStr);
         if (Number.isNaN(d.getTime())) return String(isoStr).substring(11, 16) + ' UTC';
-        return d.toISOString().substring(11, 16) + ' UTC';
+        const iso = d.toISOString();
+        const todayIso = new Date().toISOString().substring(0, 10);
+        if (iso.substring(0, 10) === todayIso) {
+          return iso.substring(11, 16) + ' UTC';
+        }
+        return iso.substring(8, 10) + '/' + iso.substring(5, 7) + ' ' + iso.substring(11, 16) + ' UTC';
       } catch (e) {
         return '';
       }
@@ -2897,8 +2908,9 @@
           day: '2-digit',
           month: 'short',
           hour: '2-digit',
-          minute: '2-digit'
-        }) + ' CET';
+          minute: '2-digit',
+          timeZoneName: 'short'
+        });
       } catch (e) {
         return String(isoStr);
       }
@@ -2937,7 +2949,7 @@
       });
     }
 
-    function applyServerStateToUi(st) {
+    function applyServerStateToUi(st, opts = {}) {
       if (!st || typeof st !== 'object') return;
       const stoplichtBadge = document.getElementById('kpi-stoplicht-badge');
       const lastCheckBadge = document.getElementById('kpi-last-check-badge');
@@ -2960,9 +2972,19 @@
           lastCheckSub.textContent = `${utcTime ? utcTime + ' • ' : ''}${lc.summary || 'Geverifieerd'}`;
         }
       } else if (st.gaps_summary?.last_scanned_at) {
-        if (lastCheckBadge) lastCheckBadge.textContent = 'GAT-SCAN';
+        if (lastCheckBadge) {
+          lastCheckBadge.className = 'text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+          lastCheckBadge.textContent = 'GAT-SCAN';
+        }
         if (lastCheckEl) lastCheckEl.textContent = formatCetTimestamp(st.gaps_summary.last_scanned_at);
         if (lastCheckSub) lastCheckSub.textContent = `${st.gaps_summary.scanned}/${st.gaps_summary.total} gaten gescand`;
+      } else {
+        if (lastCheckBadge) {
+          lastCheckBadge.className = 'text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300';
+          lastCheckBadge.textContent = 'GEREED';
+        }
+        if (lastCheckEl) lastCheckEl.textContent = 'Nog geen server-check';
+        if (lastCheckSub) lastCheckSub.textContent = 'Klik "Draai OSINT-Check" om te starten.';
       }
 
       if (vesselsCountEl && typeof st.vessels_count === 'number') {
@@ -2973,12 +2995,12 @@
         watchlistSubEl.textContent = `${gs.scanned}/${gs.total} gaten gescand • ${gs.total_findings} treffers (${gs.new_findings} nieuw)`;
       }
 
-      if (st.layers) {
-        applyServerLayerStatuses(st.layers, { onlyFallback: false });
+      if (st.layers && opts.applyLayers !== false) {
+        applyServerLayerStatuses(st.layers, opts);
       }
     }
 
-    async function loadStateFromServer() {
+    async function loadStateFromServer(opts = {}) {
       try {
         const res = await fetchWithTimeout('/api/state', {}, 5000);
         if (!res.ok) return;
@@ -2989,8 +3011,11 @@
           saveState();
           renderStoplicht();
         }
-        applyServerStateToUi(st);
-      } catch (e) {}
+        applyServerStateToUi(st, opts);
+      } catch (e) {
+        const badge = document.getElementById('kpi-last-check-badge');
+        if (badge && badge.textContent === 'LADEN...') badge.textContent = 'LOKAAL';
+      }
     }
 
     async function loadInitialLiveFeed() {
@@ -3009,7 +3034,7 @@
       } catch (e) {}
     }
 
-    async function loadGapsFromServer() {
+    async function loadGapsFromServer(opts = {}) {
       try {
         const res = await fetchWithTimeout('/api/gaps', {}, 6000);
         if (!res.ok) return;
@@ -3017,7 +3042,13 @@
         if (Array.isArray(data.gaps) && data.gaps.length > 0) {
           appState.gaps = data.gaps;
           saveState();
-          renderGaps();
+          const container = document.getElementById('gaps-list-container');
+          const hasFocus = container && document.activeElement && container.contains(document.activeElement);
+          if (opts.skipContainerIfFocused && hasFocus) {
+            renderGapsProgress();
+          } else {
+            renderGaps();
+          }
           renderTemaLiveFindings();
           renderMaritimeLiveFindings();
           renderVaultPendingBanner();
@@ -3203,6 +3234,7 @@
           const g = openGaps[i];
           ProgressTracker.update(i, `Gat #${g.id}: ${String(g.title || '').slice(0, 60)}...`, `${totalNew} nieuw`);
           setButtonBusy(`btn-scan-gap-${g.id}`, true, 'Bezig...');
+          let stepOk = false;
           try {
             if (pendingGapSaves[g.id]) await pendingGapSaves[g.id];
             const res = await fetchWithTimeout(`/api/gaps/${encodeURIComponent(g.id)}/scan`, { method: 'POST' }, 60000);
@@ -3213,6 +3245,7 @@
               break;
             }
             if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+            stepOk = true;
             scannedCount++;
             totalNew += Number(body.new_findings || 0);
             totalDrive += Number(body.drive_hits || 0);
@@ -3225,9 +3258,9 @@
             setButtonBusy(`btn-scan-gap-${g.id}`, false);
           }
           ProgressTracker.update(i + 1, `Gat #${g.id} afgerond (${scannedCount}/${openGaps.length})`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
-          await loadGapsFromServer();
+          if (stepOk) await loadGapsFromServer({ skipContainerIfFocused: true });
         }
-        await Promise.all([loadGapsFromServer(), loadStateFromServer()]);
+        await Promise.all([scannedCount === 0 ? loadGapsFromServer() : Promise.resolve(), loadStateFromServer()]);
         const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
         const errNote = errorCount ? ` • ${errorCount} fout(en)` : '';
         ProgressTracker.finish(`Scan klaar${stoppedNote}: ${scannedCount}/${openGaps.length} gaten, ${totalNew} nieuwe treffers${errNote}.`, errorCount > 0 && scannedCount === 0, `${totalDrive} Drive • ${totalLive} live`);
@@ -3307,11 +3340,13 @@
           if (ProgressTracker.isCancelled()) break;
           const gid = temaGapIds[i];
           ProgressTracker.update(i, `Scannen Gat #${gid} (Drive FTS + GDELT + RSS)...`, `${totalNew} nieuw`);
+          let stepOk = false;
           try {
             if (pendingGapSaves[gid]) await pendingGapSaves[gid];
             const res = await fetchWithTimeout(`/api/gaps/${gid}/scan`, { method: 'POST' }, 60000);
             const body = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+            stepOk = true;
             done++;
             totalNew += Number(body.new_findings || 0);
             totalDrive += Number(body.drive_hits || 0);
@@ -3320,9 +3355,9 @@
             errors++;
           }
           ProgressTracker.update(i + 1, `Gat #${gid} klaar`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
-          await loadGapsFromServer();
+          if (stepOk) await loadGapsFromServer({ skipContainerIfFocused: true });
         }
-        await Promise.all([loadGapsFromServer(), loadStateFromServer()]);
+        await Promise.all([done === 0 ? loadGapsFromServer() : Promise.resolve(), loadStateFromServer()]);
         const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
         ProgressTracker.finish(`Tema-scan klaar${stoppedNote}: ${done}/${temaGapIds.length} dossiers, ${totalNew} nieuwe treffers.`, errors > 0 && done === 0, `${totalDrive} Drive • ${totalLive} live`);
         showToast(`Tema-scan klaar${stoppedNote}: ${totalNew} nieuwe treffers (${totalDrive} Drive, ${totalLive} live).`, errors ? 'warn' : 'success');
@@ -3381,11 +3416,13 @@
           if (ProgressTracker.isCancelled()) break;
           const gid = gapIds[i];
           ProgressTracker.update(1 + i, `Scannen maritiem/luchtvaart Gat #${gid}...`, `${totalNew} nieuw`);
+          let stepOk = false;
           try {
             if (pendingGapSaves[gid]) await pendingGapSaves[gid];
             const res = await fetchWithTimeout(`/api/gaps/${gid}/scan`, { method: 'POST' }, 60000);
             const body = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+            stepOk = true;
             totalNew += Number(body.new_findings || 0);
             totalDrive += Number(body.drive_hits || 0);
             totalLive += Number(body.live_hits || 0);
@@ -3393,10 +3430,10 @@
             errors++;
           }
           ProgressTracker.update(2 + i, `Gat #${gid} klaar`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
-          await loadGapsFromServer();
+          if (stepOk) await loadGapsFromServer({ skipContainerIfFocused: true });
         }
 
-        await Promise.all([loadVesselsFromServer(), loadGapsFromServer(), loadStateFromServer()]);
+        await Promise.all([loadVesselsFromServer(), loadStateFromServer()]);
         const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
         ProgressTracker.finish(`Maritieme & luchtvaartscan klaar${stoppedNote}: ${totalNew} nieuwe treffers.`, errors > 0 && totalNew === 0, `${totalDrive} Drive • ${totalLive} live`);
         showToast(`Maritieme & luchtvaartscan voltooid${stoppedNote} (${totalNew} nieuwe treffers).`, errors ? 'warn' : 'success');

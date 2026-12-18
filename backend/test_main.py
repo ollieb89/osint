@@ -1109,3 +1109,92 @@ def test_enriched_app_state_and_record_layer_status(monkeypatch):
     assert body["layers"]["aviation"]["count"] == 12
     assert body["gaps_summary"]["scanned"] == 10 and body["gaps_summary"]["total_findings"] == 92
     assert body["vessels_count"] == 4
+
+    # _merge_layer preserves count==0 (does not replace 0 with fallback_cnt) + handles invalid JSON + last_check None
+    cur_zero = MagicMock()
+    cur_zero.fetchone.side_effect = [
+        {"value": "ORANJE"},
+        None,  # no check_runs
+        {"cnt": 49, "ts": now},
+        {"cnt": 12, "ts": now},
+        None,
+        {"total": 0, "closed": 0, "scanned": 0, "last_scanned_at": None},
+        {"total_findings": 0, "new_findings": 0},
+        {"cnt": 0},
+    ]
+    cur_zero.fetchall.side_effect = [
+        [
+            {"key": "layer_status_gdelt", "value": json.dumps({"status": "WARN", "detail": "GDELT HTTP 429", "count": 0, "checked_at": now.isoformat()})},
+            {"key": "layer_status_rss", "value": "{invalid-json"},
+        ],
+        [{"source": "GDELT", "cnt": 25, "ts": now}, {"source": "RSS", "cnt": 35, "ts": now}],
+    ]
+    conn_zero = MagicMock()
+    conn_zero.cursor.return_value = cur_zero
+    monkeypatch.setattr(main, "get_conn", lambda: conn_zero)
+    rz = client.get("/api/state")
+    assert rz.status_code == 200
+    bz = rz.json()
+    assert bz["last_check"] is None
+    assert bz["layers"]["gdelt"]["status"] == "WARN" and bz["layers"]["gdelt"]["count"] == 0
+    assert bz["layers"]["rss"]["status"] == "OK" and bz["layers"]["rss"]["count"] == 35
+
+
+def test_cron_layers_record_telemetry_and_manual_check_status(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(main, "_record_layer_status", lambda l, s, d, c=0: recorded.append((l, s, d, c)))
+
+    class FakeResp:
+        def __init__(self, status_code, payload=None, text=""):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+    cur_ok = MagicMock()
+    cur_ok.fetchone.return_value = {"id": 1}
+    conn_ok = MagicMock()
+    conn_ok.cursor.return_value = cur_ok
+    monkeypatch.setattr(main, "get_conn", lambda: conn_ok)
+    monkeypatch.setattr(main, "send_alert", lambda m: True)
+
+    # cron_fetch_news inside manual check must NOT insert a CRON check_runs row
+    monkeypatch.setattr(
+        main.httpx,
+        "get",
+        lambda url, **kw: FakeResp(200, text="<rss><channel><item><title>Hit</title><link>https://news.test/a</link></item></channel></rss>"),
+    )
+    main._CHECK_CTX.in_manual_check = True
+    try:
+        assert main.cron_fetch_news() is True
+    finally:
+        main._CHECK_CTX.in_manual_check = False
+    executed_sql = "\n".join(call.args[0] for call in cur_ok.execute.call_args_list)
+    assert "INSERT INTO check_runs" not in executed_sql
+    assert recorded[-1][0] == "rss" and recorded[-1][1] == "OK"
+
+    # gdelt 429 & aviation timeout return False and record WARN with count=0
+    monkeypatch.setattr(main.httpx, "get", lambda url, **kw: FakeResp(429))
+    assert main.cron_fetch_gdelt() is False
+    assert recorded[-1] == ("gdelt", "WARN", "GDELT HTTP 429", 0)
+
+    monkeypatch.setattr(main.httpx, "get", lambda url, **kw: (_ for _ in ()).throw(RuntimeError("timeout")))
+    assert main.cron_fetch_aviation() is False
+    assert recorded[-1] == ("aviation", "WARN", "OpenSky rate-limit/timeout", 0)
+
+    # manual_check tracks jobs_failed when a job returns False and records MANUAL check_runs
+    cur_mc = MagicMock()
+    cur_mc.fetchone.return_value = {"value": "ORANJE"}
+    conn_mc = MagicMock()
+    conn_mc.cursor.return_value = cur_mc
+    monkeypatch.setattr(main, "get_conn", lambda: conn_mc)
+    monkeypatch.setattr(main, "cron_fetch_news", lambda: True)
+    monkeypatch.setattr(main, "cron_fetch_gdelt", lambda: False)
+    client = TestClient(main.app)
+    r_mc = client.post("/api/run-check?jobs=news,gdelt")
+    assert r_mc.status_code == 200
+    assert r_mc.json() == {"status": "check_completed", "jobs": ["news"], "jobs_failed": ["gdelt"]}
+    mc_sql = "\n".join(call.args[0] for call in cur_mc.execute.call_args_list)
+    assert "INSERT INTO check_runs" in mc_sql
