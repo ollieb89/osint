@@ -168,6 +168,30 @@
         </button>
       </div>
     </nav>
+
+    <!-- Global Sticky Live Progress Banner -->
+    <div id="global-progress-wrap" class="hidden border-t border-cyan-500/30 bg-obsidian/95 backdrop-blur">
+      <div class="max-w-[1600px] mx-auto px-3 sm:px-5 py-2 space-y-1.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex items-center gap-2 min-w-0">
+            <span id="gp-icon" class="inline-block w-3.5 h-3.5 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin shrink-0"></span>
+            <span id="gp-title" class="font-bold text-white truncate">Scan bezig...</span>
+            <span id="gp-step" class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 shrink-0">0/0</span>
+            <span id="gp-detail" class="text-[11px] text-slate-300 truncate"></span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="gp-stats" class="hidden sm:inline font-mono text-[10px] text-slate-400"></span>
+            <span id="gp-elapsed" class="font-mono text-[10px] text-slate-400">0s</span>
+            <span id="gp-pct" class="font-mono text-[11px] font-bold text-cyan-300 w-9 text-right">0%</span>
+            <button id="gp-cancel-btn" onclick="ProgressTracker.requestCancel()" class="hidden px-2 py-0.5 rounded bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-300 text-[10px] font-semibold transition">Stop</button>
+            <button id="gp-close-btn" onclick="ProgressTracker.hide()" class="hidden text-slate-400 hover:text-white text-xs px-1" title="Sluiten">✕</button>
+          </div>
+        </div>
+        <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+          <div id="gp-bar" class="h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-300" style="width: 0%"></div>
+        </div>
+      </div>
+    </div>
   </header>
 
   <!-- ===================================================================== -->
@@ -238,7 +262,7 @@
             <button onclick="toggleDiagnostics()" class="px-3 py-1.5 rounded-lg bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-xs font-mono text-slate-300 transition">
               Netwerk-Diagnostiek
             </button>
-            <button onclick="runFullOsintCheck()" class="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition">
+            <button id="btn-overview-scan" onclick="runFullOsintCheck()" class="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition">
               Start Live Scan
             </button>
           </div>
@@ -288,7 +312,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-mono font-semibold text-slate-300">NETWERK-DIAGNOSTIEK &amp; REAL-TIME CONSOLE LOG</span>
             <div class="flex items-center gap-2">
-              <button onclick="testConnections()" class="px-2.5 py-1 rounded bg-surfaceLight hover:bg-slate-700 border border-borderSubtle text-[11px] font-mono text-cyan-300 transition">Test Verbindingen</button>
+              <button id="btn-test-connections" onclick="testConnections()" class="px-2.5 py-1 rounded bg-surfaceLight hover:bg-slate-700 border border-borderSubtle text-[11px] font-mono text-cyan-300 transition">Test Verbindingen</button>
               <button onclick="clearConsoleLog()" class="px-2.5 py-1 rounded bg-surface hover:bg-slate-800 border border-borderSubtle text-[11px] font-mono text-slate-400 transition">Wis Log</button>
             </div>
           </div>
@@ -307,7 +331,7 @@
             <p id="correlator-summary" class="text-xs text-slate-300 mt-0.5"></p>
           </div>
         </div>
-        <button onclick="logLiveCheckToLogbook()" class="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold transition">
+        <button id="btn-log-check-banner" onclick="logLiveCheckToLogbook(this)" class="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold transition">
           Log als Check #3+
         </button>
       </div>
@@ -446,6 +470,9 @@
             <p class="text-xs text-slate-400 mt-0.5">Strikte ICD 203-scheiding tussen geverifieerde rechtbankfeiten en analytische hypotheses over de 3 cocaïnedossiers met Nederlandse schakel.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <button id="btn-scan-tema" onclick="scanTemaDossiers()" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition shadow-lg shadow-cyan-950/50">
+              Scan Tema-dossiers nu
+            </button>
             <a href="https://www.google.com/search?q=site:ghanacrimes.com+OR+site:ghanaweb.com+%22Tema+Port%22+cocaine+2026" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-xs font-mono text-cyan-300 transition">Dork: Tema 2026 ↗</a>
             <a href="https://www.google.com/search?q=%22Fresna+Commodities%22+OR+%22Euro+Spa+and+Beauty+Lounge%22+Accra" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-xs font-mono text-cyan-300 transition">Dork: Fresna / Euro Spa ↗</a>
           </div>
@@ -487,6 +514,9 @@
           </p>
         </div>
       </div>
+
+      <!-- Live Tema Port Treffers (Gaten #8, #9, #10) -->
+      <div id="tema-live-findings-card" class="hidden bg-surface border border-cyan-500/30 rounded-xl p-4 space-y-3"></div>
 
       <!-- Dynamic Tema Port Suspects & Entities Table -->
       <div id="tema-results-container" class="space-y-4">
@@ -1037,9 +1067,11 @@
             <h3 class="text-sm font-bold text-white">Actieve Maritieme Watchlist (PostgreSQL)</h3>
             <p class="text-xs text-slate-400">Monitoren op omvlagging naar Comoren/Gambia, verkoop aan nieuwe West-Afrikaanse BV's en loitering bij Freetown.</p>
           </div>
-          <div class="flex items-center gap-2">
-            <span class="text-[11px] font-mono text-slate-400 hidden sm:inline">Tunaryan • Nisa ISM</span>
-            <button onclick="document.getElementById('vessel-add-form').classList.toggle('hidden')" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition">
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="btn-scan-maritime" onclick="scanMaritimeAndAviation()" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition shadow-lg shadow-cyan-950/50">
+              Scan Maritiem &amp; Luchtvaart nu
+            </button>
+            <button onclick="document.getElementById('vessel-add-form').classList.toggle('hidden')" class="px-2.5 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition">
               + Schip toevoegen / bijwerken
             </button>
           </div>
@@ -1123,6 +1155,9 @@
           </table>
         </div>
       </div>
+
+      <!-- Live Maritieme & Luchtvaart Treffers (Gaten #2, #3, #4 + OpenSky) -->
+      <div id="maritime-live-findings-card" class="hidden bg-surface border border-cyan-500/30 rounded-xl p-4 space-y-3"></div>
 
       <!-- Aviation & Shell Companies Watchlist -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1248,7 +1283,8 @@
         <div class="lg:col-span-7 bg-surface border border-borderSubtle rounded-xl p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-borderSubtle pb-2.5">
             <h3 class="text-sm font-bold text-white">Opgeslagen Bewijsstukken (Chain of Custody)</h3>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="btn-vault-scan" onclick="refreshVaultAndCheckFindings()" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-xs font-semibold text-cyan-300 transition">Ververs &amp; Check Nieuwe Treffers</button>
               <select id="vault-filter" onchange="renderVault()" class="bg-obsidian border border-borderSubtle rounded-lg px-2.5 py-1 text-xs text-slate-300">
                 <option value="ALL">Alle types</option>
                 <option value="Geverifieerd Feit">Alleen Geverifieerde Feiten</option>
@@ -1257,6 +1293,7 @@
               <button onclick="exportVaultJson()" class="px-2.5 py-1 rounded-lg bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-xs font-mono text-cyan-300 transition">Export JSON</button>
             </div>
           </div>
+          <div id="vault-pending-banner" class="hidden p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs"></div>
           <div id="vault-list" class="space-y-3 max-h-[540px] overflow-y-auto pr-1">
         <div class="p-3.5 rounded-xl bg-obsidian border border-borderSubtle space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1266,7 +1303,7 @@
             </div>
             <div class="flex items-center gap-2">
               <span class="font-mono text-[10px] text-slate-500">2026-12-17T19:27:00Z</span>
-              <button onclick="deleteEvidence('ev-1')" class="text-slate-600 hover:text-rose-400 text-xs" title="Verwijder">×</button>
+              <button data-id="ev-1" onclick="deleteEvidence(this.dataset.id)" class="text-slate-600 hover:text-rose-400 text-xs" title="Verwijder">×</button>
             </div>
           </div>
           <div class="text-xs font-bold text-white">Min. Van Weel verwerpt Adebayor-ruil &amp; bevestigt actieve € 2 mln tips</div>
@@ -1274,7 +1311,7 @@
           <div class="text-[11px] font-mono truncate"><a href="https://nos.nl/" target="_blank" rel="noopener noreferrer" class="text-cyan-400 hover:underline">https://nos.nl/ ↗</a></div>
           <div class="pt-1.5 border-t border-borderSubtle/60 flex items-center justify-between gap-2">
             <span class="font-mono text-[10px] text-slate-500 truncate">SHA-256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</span>
-            <button onclick="copyTextToClipboard('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'SHA-256 hash gekopieerd')" class="shrink-0 text-[10px] font-mono text-cyan-400 hover:text-cyan-300">Kopieer Hash</button>
+            <button data-hash="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" onclick="copyTextToClipboard(this.dataset.hash, 'SHA-256 hash gekopieerd')" class="shrink-0 text-[10px] font-mono text-cyan-400 hover:text-cyan-300">Kopieer Hash</button>
           </div>
         </div>
       
@@ -1286,15 +1323,15 @@
             </div>
             <div class="flex items-center gap-2">
               <span class="font-mono text-[10px] text-slate-500">2026-09-16T14:00:00Z</span>
-              <button onclick="deleteEvidence('ev-2')" class="text-slate-600 hover:text-rose-400 text-xs" title="Verwijder">×</button>
+              <button data-id="ev-2" onclick="deleteEvidence(this.dataset.id)" class="text-slate-600 hover:text-rose-400 text-xs" title="Verwijder">×</button>
             </div>
           </div>
           <div class="text-xs font-bold text-white">High Court Accra: 4 verdachten &amp; "Jos Leijdejjer" op aanklacht 3,9t Tema-zaak</div>
           <p class="text-[11px] text-slate-300 leading-relaxed">Desmond Koranteng Curiel, Jessica Hartog, Kweku Otchere en Musah Attah voorgeleid bij High Court Accra; NACOC brief facts (24 nov) noemen wijziging verzendgegevens naar Fresna Commodities Ltd.</p>
           <div class="text-[11px] font-mono truncate"><a href="https://www.citinewsroom.com/" target="_blank" rel="noopener noreferrer" class="text-cyan-400 hover:underline">https://www.citinewsroom.com/ ↗</a></div>
           <div class="pt-1.5 border-t border-borderSubtle/60 flex items-center justify-between gap-2">
-            <span class="font-mono text-[10px] text-slate-500 truncate">SHA-256: 8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c922</span>
-            <button onclick="copyTextToClipboard('8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c922', 'SHA-256 hash gekopieerd')" class="shrink-0 text-[10px] font-mono text-cyan-400 hover:text-cyan-300">Kopieer Hash</button>
+            <span class="font-mono text-[10px] text-slate-500 truncate">SHA-256: 8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92</span>
+            <button data-hash="8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92" onclick="copyTextToClipboard(this.dataset.hash, 'SHA-256 hash gekopieerd')" class="shrink-0 text-[10px] font-mono text-cyan-400 hover:text-cyan-300">Kopieer Hash</button>
           </div>
         </div>
       
@@ -1306,7 +1343,7 @@
             </div>
             <div class="flex items-center gap-2">
               <span class="font-mono text-[10px] text-slate-500">2026-12-17T19:35:00Z</span>
-              <button onclick="deleteEvidence('ev-3')" class="text-slate-600 hover:text-rose-400 text-xs" title="Verwijder">×</button>
+              <button data-id="ev-3" onclick="deleteEvidence(this.dataset.id)" class="text-slate-600 hover:text-rose-400 text-xs" title="Verwijder">×</button>
             </div>
           </div>
           <div class="text-xs font-bold text-white">Hypothese: Operationele overlap 2,75t Tema gari-zaak (28 nov) met West-Afrikaans netwerk</div>
@@ -1314,7 +1351,7 @@
           <div class="text-[11px] font-mono truncate"><a href="https://www.ghanacrimes.com/" target="_blank" rel="noopener noreferrer" class="text-cyan-400 hover:underline">https://www.ghanacrimes.com/ ↗</a></div>
           <div class="pt-1.5 border-t border-borderSubtle/60 flex items-center justify-between gap-2">
             <span class="font-mono text-[10px] text-slate-500 truncate">SHA-256: 4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a</span>
-            <button onclick="copyTextToClipboard('4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a', 'SHA-256 hash gekopieerd')" class="shrink-0 text-[10px] font-mono text-cyan-400 hover:text-cyan-300">Kopieer Hash</button>
+            <button data-hash="4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a" onclick="copyTextToClipboard(this.dataset.hash, 'SHA-256 hash gekopieerd')" class="shrink-0 text-[10px] font-mono text-cyan-400 hover:text-cyan-300">Kopieer Hash</button>
           </div>
         </div>
       </div>
@@ -1335,10 +1372,13 @@
               <p class="text-xs text-slate-400">Chronologisch overzicht van alle uitgevoerde controlerondes.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <button onclick="sendTelegramBriefing()" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition">
+              <button id="btn-logbook-scan" onclick="runFullOsintCheckAndLog()" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition shadow-lg shadow-cyan-950/50">
+                Draai Volledige Check + Log
+              </button>
+              <button id="btn-logbook-tg" onclick="sendTelegramBriefing()" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition">
                 Telegram Briefing
               </button>
-              <button onclick="logLiveCheckToLogbook()" class="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition">
+              <button id="btn-logbook-add" onclick="logLiveCheckToLogbook(this)" class="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition">
                 + Log Huidige Stand
               </button>
             </div>
@@ -1408,6 +1448,7 @@
             <p id="drive-status-meta" class="text-xs text-slate-400 mt-1">
               Automatische read-only sync uit jouw gedeelde Google Drive-map (Google Docs, PDF, Sheets, DOCX, Markdown, TXT). Elke 30 minuten + directe sync.
             </p>
+            <div id="drive-sync-progress-line" class="hidden mt-1.5 text-[11px] font-mono text-cyan-300"></div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button id="btn-drive-sync" onclick="syncGoogleDrive(false)" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition">
@@ -2363,79 +2404,329 @@
       }
     }
 
-    async function runFullOsintCheck() {
-      const btn = document.getElementById('btn-run-check');
-      btn.disabled = true;
-      btn.classList.add('opacity-60');
+    // Global Progress Tracker & Button Busy State
+    let activeHeavyScan = null;
+    const pendingGapSaves = {};
+
+    function setButtonBusy(btnOrId, busy, busyLabel) {
+      const btn = typeof btnOrId === 'string' ? document.getElementById(btnOrId) : btnOrId;
+      if (!btn) return;
+      if (busy) {
+        if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.classList.add('opacity-60', 'cursor-wait');
+        if (busyLabel) {
+          btn.innerHTML = `<span class="inline-flex items-center gap-1.5"><span class="inline-block w-3 h-3 rounded-full border-2 border-current border-t-transparent animate-spin"></span><span>${escapeHtml(busyLabel)}</span></span>`;
+        }
+      } else {
+        btn.disabled = false;
+        btn.classList.remove('opacity-60', 'cursor-wait');
+        if (btn.dataset.origHtml) {
+          btn.innerHTML = btn.dataset.origHtml;
+          delete btn.dataset.origHtml;
+        }
+      }
+    }
+
+    const ProgressTracker = {
+      _total: 1,
+      _done: 0,
+      _startedAt: 0,
+      _timer: null,
+      _hideTimer: null,
+      _cancelled: false,
+
+      start(title, totalSteps, detail = '', opts = {}) {
+        if (this._hideTimer) {
+          clearTimeout(this._hideTimer);
+          this._hideTimer = null;
+        }
+        if (this._timer) {
+          clearInterval(this._timer);
+          this._timer = null;
+        }
+        this._total = Math.max(1, Number(totalSteps) || 1);
+        this._done = 0;
+        this._startedAt = Date.now();
+        this._cancelled = false;
+
+        const wrap = document.getElementById('global-progress-wrap');
+        const icon = document.getElementById('gp-icon');
+        const bar = document.getElementById('gp-bar');
+        const cancelBtn = document.getElementById('gp-cancel-btn');
+        const closeBtn = document.getElementById('gp-close-btn');
+        if (!wrap) return;
+
+        wrap.classList.remove('hidden', 'border-rose-500/40', 'border-emerald-500/40');
+        wrap.classList.add('border-cyan-500/30');
+        if (icon) {
+          icon.className = 'inline-block w-3.5 h-3.5 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin shrink-0';
+          icon.textContent = '';
+        }
+        if (bar) {
+          bar.className = 'h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-300';
+          bar.style.width = '4%';
+        }
+        document.getElementById('gp-title').textContent = title;
+        document.getElementById('gp-step').textContent = `0/${this._total}`;
+        document.getElementById('gp-detail').textContent = detail;
+        document.getElementById('gp-stats').textContent = opts.stats || '';
+        document.getElementById('gp-pct').textContent = '0%';
+        document.getElementById('gp-elapsed').textContent = '0s';
+        if (cancelBtn) {
+          cancelBtn.disabled = false;
+          cancelBtn.classList.toggle('hidden', !opts.cancellable);
+        }
+        if (closeBtn) closeBtn.classList.add('hidden');
+
+        this._timer = setInterval(() => {
+          const secs = Math.max(0, Math.floor((Date.now() - this._startedAt) / 1000));
+          const el = document.getElementById('gp-elapsed');
+          if (el) el.textContent = `${secs}s`;
+        }, 1000);
+      },
+
+      update(doneSteps, detail = '', statsText = '', totalOverride = null) {
+        if (totalOverride !== null && Number(totalOverride) > 0) {
+          this._total = Number(totalOverride);
+        }
+        this._done = Math.max(0, Math.min(this._total, Number(doneSteps) || 0));
+        const pct = Math.max(4, Math.min(100, Math.round((this._done / this._total) * 100)));
+        const bar = document.getElementById('gp-bar');
+        const stepEl = document.getElementById('gp-step');
+        const pctEl = document.getElementById('gp-pct');
+        const detailEl = document.getElementById('gp-detail');
+        const statsEl = document.getElementById('gp-stats');
+        if (bar) bar.style.width = `${pct}%`;
+        if (stepEl) stepEl.textContent = `${this._done}/${this._total}`;
+        if (pctEl) pctEl.textContent = `${Math.round((this._done / this._total) * 100)}%`;
+        if (detail && detailEl) detailEl.textContent = detail;
+        if (statsEl && statsText !== undefined) statsEl.textContent = statsText;
+      },
+
+      requestCancel() {
+        this._cancelled = true;
+        const cancelBtn = document.getElementById('gp-cancel-btn');
+        if (cancelBtn) cancelBtn.disabled = true;
+        const detailEl = document.getElementById('gp-detail');
+        if (detailEl) detailEl.textContent = 'Stoppen aangevraagd na huidige stap...';
+      },
+
+      isCancelled() {
+        return this._cancelled;
+      },
+
+      finish(summary, isError = false, statsText = '') {
+        if (this._timer) {
+          clearInterval(this._timer);
+          this._timer = null;
+        }
+        const secs = Math.max(0, Math.floor((Date.now() - this._startedAt) / 1000));
+        const wrap = document.getElementById('global-progress-wrap');
+        const icon = document.getElementById('gp-icon');
+        const bar = document.getElementById('gp-bar');
+        const cancelBtn = document.getElementById('gp-cancel-btn');
+        const closeBtn = document.getElementById('gp-close-btn');
+        if (!wrap) return;
+
+        wrap.classList.remove('border-cyan-500/30', 'border-rose-500/40', 'border-emerald-500/40');
+        wrap.classList.add(isError ? 'border-rose-500/40' : 'border-emerald-500/40');
+        if (icon) {
+          icon.className = isError
+            ? 'inline-flex items-center justify-center w-4 h-4 rounded-full bg-rose-500/20 text-rose-300 text-[10px] font-bold shrink-0'
+            : 'inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold shrink-0';
+          icon.textContent = isError ? '!' : '✓';
+        }
+        if (bar) {
+          bar.className = `h-full rounded-full transition-all duration-300 ${isError ? 'bg-rose-500' : 'bg-emerald-500'}`;
+          if (!isError) bar.style.width = '100%';
+        }
+        if (!isError) {
+          document.getElementById('gp-step').textContent = `${this._total}/${this._total}`;
+          document.getElementById('gp-pct').textContent = '100%';
+        }
+        document.getElementById('gp-detail').textContent = summary;
+        document.getElementById('gp-elapsed').textContent = `${secs}s`;
+        if (statsText) document.getElementById('gp-stats').textContent = statsText;
+        if (cancelBtn) cancelBtn.classList.add('hidden');
+        if (closeBtn) closeBtn.classList.remove('hidden');
+
+        this._hideTimer = setTimeout(() => this.hide(), isError ? 12000 : 8000);
+      },
+
+      hide() {
+        if (this._timer) { clearInterval(this._timer); this._timer = null; }
+        if (this._hideTimer) { clearTimeout(this._hideTimer); this._hideTimer = null; }
+        const wrap = document.getElementById('global-progress-wrap');
+        if (wrap) wrap.classList.add('hidden');
+      }
+    };
+
+    function formatUtcNowShort() {
+      return new Date().toISOString().substring(0, 16).replace('T', ' ') + ' UTC';
+    }
+
+    async function runFullOsintCheck(opts = {}) {
+      const nested = Boolean(opts.nested);
+      const baseStep = Number(opts.baseStep || 0);
+      const totalSteps = Number(opts.totalSteps || 9);
+
+      if (!nested) {
+        if (activeHeavyScan) {
+          showToast(`Er loopt al een scan (${activeHeavyScan}). Wacht tot deze klaar is.`, 'warn');
+          return false;
+        }
+        activeHeavyScan = 'Volledige OSINT-Check';
+        ProgressTracker.start('Volledige OSINT-Check (Server + 4 Lagen)', totalSteps, 'Start server-side OSINT jobs (RSS, GDELT, OpenSky, Drive)...');
+      }
+
+      setButtonBusy('btn-run-check', true, 'Scannen...');
+      setButtonBusy('btn-overview-scan', true, 'Scannen...');
       logConsole('Start volledige server + 4-laags OSINT-check...', 'INFO');
 
-      // v4.5-selfhosted: Trigger echte server-side check (RSS + GDELT + OpenSky + Drive)
+      let pollId = null;
+      let runFailed = false;
       try {
-        const srvRes = await fetchWithTimeout('/api/run-check', { method: 'POST' }, 30000);
-        if (srvRes.ok) {
-          const srvData = await srvRes.json().catch(() => ({}));
-          logConsole(`Server-side OSINT-check voltooid (${(srvData.jobs || []).join(', ')}).`, 'OK');
+        pollId = setInterval(async () => {
+          try {
+            const pRes = await fetchWithTimeout('/api/run-check/progress', {}, 3000);
+            if (!pRes.ok) return;
+            const p = await pRes.json();
+            if (p.running) {
+              const jobLabels = { news: 'Nieuws RSS', gdelt: 'GDELT 2.0', aviation: 'OpenSky Luchtvaart', drive: 'Google Drive' };
+              const label = jobLabels[p.current_job] || p.current_job || 'Server jobs';
+              ProgressTracker.update(
+                baseStep + Math.min(4, Number(p.step || 0)),
+                `Server-check: ${label} (${Number(p.step || 0)}/${Number(p.total_steps || 4)})...`,
+                `${(p.jobs_completed || []).length} klaar`
+              );
+            }
+          } catch (e) {}
+        }, 600);
+
+        try {
+          const srvRes = await fetchWithTimeout('/api/run-check', { method: 'POST' }, 60000);
+          if (srvRes.ok) {
+            const srvData = await srvRes.json().catch(() => ({}));
+            logConsole(`Server-side OSINT-check voltooid (${(srvData.jobs || []).join(', ')}).`, 'OK');
+          }
+        } catch (e) {
+          logConsole('Server-side /api/run-check niet bereikbaar; browserlagen lopen door.', 'WARN');
+        } finally {
+          if (pollId) { clearInterval(pollId); pollId = null; }
         }
-      } catch (e) {
-        logConsole('Server-side /api/run-check niet bereikbaar; browserlagen lopen door.', 'WARN');
-      }
 
-      const [r0, r1, r2, r3, r4] = await Promise.all([
-        fetchLayer0Server(), // v4.5-selfhosted: Laag 0
-        fetchLayer1Gemini(),
-        fetchLayer2Gdelt(),
-        fetchLayer3Rss(),
-        fetchLayer4OpenSky()
-      ]);
+        ProgressTracker.update(baseStep + 4, 'Browserlagen 0–4 worden parallel opgehaald...');
 
-      const seenUrls = new Set();
-      const combined = [...r0, ...r1, ...r2, ...r3, ...r4].filter(i => {
-        if (!i.url) return true;
-        if (seenUrls.has(i.url)) return false;
-        seenUrls.add(i.url);
+        let layerDone = 0;
+        const trackLayer = (label, promise) => promise.then(res => {
+          layerDone++;
+          ProgressTracker.update(baseStep + 4 + layerDone, `Laag ${label} opgehaald (${layerDone}/5)...`);
+          return res;
+        });
+
+        const [r0, r1, r2, r3, r4] = await Promise.all([
+          trackLayer('0 (Server DB)', fetchLayer0Server()),
+          trackLayer('1 (Gemini)', fetchLayer1Gemini()),
+          trackLayer('2 (GDELT)', fetchLayer2Gdelt()),
+          trackLayer('3 (RSS)', fetchLayer3Rss()),
+          trackLayer('4 (OpenSky)', fetchLayer4OpenSky())
+        ]);
+
+        const seenUrls = new Set();
+        const combined = [...r0, ...r1, ...r2, ...r3, ...r4].filter(i => {
+          if (!i.url) return true;
+          if (seenUrls.has(i.url)) return false;
+          seenUrls.add(i.url);
+          return true;
+        });
+        const badge = document.getElementById('live-feed-badge');
+        if (r1.length + r2.length + r3.length > 0) {
+          badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+          badge.textContent = `LIVE FEED (${combined.length} ITEMS)`;
+          lastLiveItems = combined;
+        } else if (r0.length > 0) {
+          badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+          badge.textContent = `SERVER DB (${r0.length}) + BASELINE`;
+          lastLiveItems = [
+            ...r0,
+            ...r4,
+            ...BASELINE_FEED.map(b => ({ title: b.title, source: b.source, url: '', date: '17 dec 2026', snippet: b.summary, layer: 'BASELINE' }))
+          ];
+        } else {
+          badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30';
+          badge.textContent = 'CACHED BASELINE + LAAG 4';
+          lastLiveItems = [
+            ...r4,
+            ...BASELINE_FEED.map(b => ({ title: b.title, source: b.source, url: '', date: '17 dec 2026', snippet: b.summary, layer: 'BASELINE' }))
+          ];
+        }
+
+        runAutoCorrelator(lastLiveItems);
+        renderLiveFeed(lastLiveItems);
+        await loadLogbookFromServer();
+        const kpiCheck = document.getElementById('kpi-last-check');
+        if (kpiCheck) kpiCheck.textContent = formatUtcNowShort();
+
+        if (!nested) {
+          ProgressTracker.finish(`OSINT-check voltooid: ${lastLiveItems.length} feed-items bijgewerkt.`, false, `${lastLiveItems.length} items`);
+          showToast('Server + 4-laags OSINT-check voltooid.', 'success');
+        }
         return true;
-      });
-      const badge = document.getElementById('live-feed-badge');
-      if (r1.length + r2.length + r3.length > 0) {
-        badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
-        badge.textContent = `LIVE FEED (${combined.length} ITEMS)`;
-        lastLiveItems = combined;
-      } else if (r0.length > 0) {
-        badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
-        badge.textContent = `SERVER DB (${r0.length}) + BASELINE`;
-        lastLiveItems = [
-          ...r0,
-          ...r4,
-          ...BASELINE_FEED.map(b => ({ title: b.title, source: b.source, url: '', date: '17 dec 2026', snippet: b.summary, layer: 'BASELINE' }))
-        ];
-      } else {
-        badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30';
-        badge.textContent = 'CACHED BASELINE + LAAG 4';
-        lastLiveItems = [
-          ...r4,
-          ...BASELINE_FEED.map(b => ({ title: b.title, source: b.source, url: '', date: '17 dec 2026', snippet: b.summary, layer: 'BASELINE' }))
-        ];
+      } catch (err) {
+        runFailed = true;
+        if (!nested) ProgressTracker.finish(`OSINT-check fout: ${err.message}`, true);
+        throw err;
+      } finally {
+        if (pollId) clearInterval(pollId);
+        setButtonBusy('btn-run-check', false);
+        setButtonBusy('btn-overview-scan', false);
+        if (!nested && !runFailed) activeHeavyScan = null;
+        if (!nested && runFailed) activeHeavyScan = null;
       }
-
-      runAutoCorrelator(lastLiveItems);
-      renderLiveFeed(lastLiveItems);
-      loadLogbookFromServer();
-      btn.disabled = false;
-      btn.classList.remove('opacity-60');
-      showToast('Server + 4-laags OSINT-check voltooid.', 'success');
     }
 
     async function testConnections() {
-      document.getElementById('diagnostics-panel').classList.remove('hidden');
-      logConsole('Netwerk-diagnostiek gestart...', 'INFO');
-      // v4.5-selfhosted: Laag 0 health
-      try {
-        const h = await fetchWithTimeout('/api/health', {}, 4000);
-        logConsole(h.ok ? 'CrimeDesk server /api/health: online.' : 'CrimeDesk server /api/health: HTTP ' + h.status, h.ok ? 'OK' : 'WARN');
-      } catch (e) {
-        logConsole('CrimeDesk server /api/health: niet bereikbaar.', 'WARN');
+      if (activeHeavyScan) {
+        showToast(`Er loopt al een scan (${activeHeavyScan}). Wacht tot deze klaar is.`, 'warn');
+        return;
       }
-      await runFullOsintCheck();
+      activeHeavyScan = 'Netwerk-Diagnostiek';
+      document.getElementById('diagnostics-panel').classList.remove('hidden');
+      setButtonBusy('btn-test-connections', true, 'Testen...');
+      ProgressTracker.start('Netwerk-Diagnostiek & Live Verbindingstest', 12, 'Controleer /api/health...');
+      logConsole('Netwerk-diagnostiek gestart...', 'INFO');
+      try {
+        try {
+          const h = await fetchWithTimeout('/api/health', {}, 4000);
+          logConsole(h.ok ? 'CrimeDesk server /api/health: online.' : 'CrimeDesk server /api/health: HTTP ' + h.status, h.ok ? 'OK' : 'WARN');
+        } catch (e) {
+          logConsole('CrimeDesk server /api/health: niet bereikbaar.', 'WARN');
+        }
+        ProgressTracker.update(1, 'Controleer /api/state (PostgreSQL)...');
+        try {
+          const st = await fetchWithTimeout('/api/state', {}, 4000);
+          logConsole(st.ok ? 'PostgreSQL state /api/state: online.' : 'PostgreSQL state /api/state: HTTP ' + st.status, st.ok ? 'OK' : 'WARN');
+        } catch (e) {
+          logConsole('PostgreSQL state /api/state: fout.', 'WARN');
+        }
+        ProgressTracker.update(2, 'Controleer /api/drive/status...');
+        try {
+          const dr = await fetchWithTimeout('/api/drive/status', {}, 4000);
+          logConsole(dr.ok ? 'Google Drive status endpoint: online.' : 'Drive status: HTTP ' + dr.status, dr.ok ? 'OK' : 'WARN');
+        } catch (e) {
+          logConsole('Google Drive status endpoint: fout.', 'WARN');
+        }
+        ProgressTracker.update(3, 'Start live server + browserlagen...');
+        await runFullOsintCheck({ nested: true, baseStep: 3, totalSteps: 12 });
+        ProgressTracker.finish('Netwerk-diagnostiek en alle OSINT-lagen voltooid.', false, `${lastLiveItems.length} items`);
+        showToast('Verbindingstest & OSINT-check voltooid.', 'success');
+      } catch (err) {
+        ProgressTracker.finish(`Verbindingstest mislukt: ${err.message}`, true);
+      } finally {
+        setButtonBusy('btn-test-connections', false);
+        activeHeavyScan = null;
+      }
     }
 
     // =========================================================================
@@ -2573,6 +2864,9 @@
           appState.gaps = data.gaps;
           saveState();
           renderGaps();
+          renderTemaLiveFindings();
+          renderMaritimeLiveFindings();
+          renderVaultPendingBanner();
         }
       } catch (e) {}
     }
@@ -2648,54 +2942,335 @@
       }
       saveState();
       renderGapsProgress();
-      try {
-        const payload = field === 'scan_queries' ? { scan_queries: gap.scan_queries } : { [field]: value };
-        const res = await fetchWithTimeout(`/api/gaps/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        }, 6000);
-        if (res.ok) {
-          showToast(`Gat #${id} opgeslagen in PostgreSQL.`, 'success');
-        } else {
-          showToast(`Gat #${id} opslaan mislukt (HTTP ${res.status}).`, 'error');
+      const savePromise = (async () => {
+        try {
+          const payload = field === 'scan_queries' ? { scan_queries: gap.scan_queries } : { [field]: value };
+          const res = await fetchWithTimeout(`/api/gaps/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          }, 6000);
+          if (res.ok) {
+            showToast(`Gat #${id} opgeslagen in PostgreSQL.`, 'success');
+          } else {
+            showToast(`Gat #${id} opslaan mislukt (HTTP ${res.status}).`, 'error');
+          }
+        } catch (err) {
+          showToast(`Gat #${id} opslaan mislukt: ${err.message}`, 'error');
         }
-      } catch (err) {
-        showToast(`Gat #${id} opslaan mislukt: ${err.message}`, 'error');
+      })();
+      pendingGapSaves[id] = savePromise;
+      try {
+        await savePromise;
+      } finally {
+        if (pendingGapSaves[id] === savePromise) delete pendingGapSaves[id];
       }
     }
 
+    function renderFindingItemHtml(f, opts = {}) {
+      const srcColors = {
+        DRIVE: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+        GDELT: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+        RSS: 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+      };
+      const safeUrl = typeof f.url === 'string' && /^https?:\/\//i.test(f.url) ? f.url : '';
+      return `
+      <div class="p-2 rounded-lg bg-obsidian border border-borderSubtle space-y-1">
+        <div class="flex flex-wrap items-center justify-between gap-1">
+          <div class="flex items-center gap-1.5">
+            ${opts.showGapTag && f.gap_id ? `<span class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">GAT #${Number(f.gap_id)}</span>` : ''}
+            <span class="text-[9px] font-mono px-1.5 py-0.5 rounded border ${srcColors[f.source_type] || ''}">${escapeHtml(f.source_type)}</span>
+            <span class="text-[9px] font-mono text-slate-400">${escapeHtml(f.severity)} • ${escapeHtml(f.status)}</span>
+          </div>
+          <div class="flex items-center gap-1">
+            ${f.doc_id ? `<button onclick="openDocumentReader(${Number(f.doc_id)})" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-cyan-300">Lees doc</button>` : (safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-cyan-300">Open ↗</a>` : '')}
+            <button onclick="promoteFinding(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-[10px] text-emerald-300" title="Zet in Bewijskluis">→ Kluis</button>
+            <button onclick="sendFindingTelegram(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-cyan-600/20 hover:bg-cyan-600/30 text-[10px] text-cyan-300" title="Stuur naar Telegram">TG</button>
+            <button onclick="ignoreFinding(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-slate-800 hover:text-rose-400 text-[10px] text-slate-400" title="Negeer">✕</button>
+          </div>
+        </div>
+        <div class="text-[11px] font-semibold text-white">${escapeHtml(f.title)}</div>
+        ${f.snippet ? `<div class="text-[10px] text-slate-400 line-clamp-2">${formatHighlightedSnippet(f.snippet)}</div>` : ''}
+      </div>`;
+    }
+
     async function scanSingleGap(id) {
-      const btn = document.getElementById(`btn-scan-gap-${id}`);
-      if (btn) btn.disabled = true;
+      if (activeHeavyScan) {
+        showToast(`Er loopt al een scan (${activeHeavyScan}). Wacht tot deze klaar is.`, 'warn');
+        return;
+      }
+      activeHeavyScan = `Gat #${id}`;
+      setButtonBusy(`btn-scan-gap-${id}`, true, 'Scannen...');
+      ProgressTracker.start(`Inlichtingengat #${id} scannen`, 2, `Drive FTS + GDELT + RSS voor Gat #${id}...`);
       showToast(`Gat #${id} wordt gescand (Drive + GDELT + RSS)...`, 'info');
       try {
+        if (pendingGapSaves[id]) await pendingGapSaves[id];
         const res = await fetchWithTimeout(`/api/gaps/${encodeURIComponent(id)}/scan`, { method: 'POST' }, 60000);
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
-        showToast(`Gat #${id}: ${body.new_findings} nieuwe treffers (${body.drive_hits} Drive, ${body.live_hits} live).`, body.new_findings > 0 ? 'success' : 'info');
+        ProgressTracker.update(1, `Treffers verwerkt (${body.drive_hits} Drive, ${body.live_hits} live), vernieuwen...`);
         await loadGapsFromServer();
+        ProgressTracker.finish(`Gat #${id} gescand: ${body.new_findings} nieuwe treffers.`, false, `${body.drive_hits} Drive • ${body.live_hits} live`);
+        showToast(`Gat #${id}: ${body.new_findings} nieuwe treffers (${body.drive_hits} Drive, ${body.live_hits} live).`, body.new_findings > 0 ? 'success' : 'info');
       } catch (err) {
+        ProgressTracker.finish(`Scan gat #${id} mislukt: ${err.message}`, true);
         showToast(`Scan gat #${id} mislukt: ${err.message}`, 'error');
       } finally {
-        if (btn) btn.disabled = false;
+        setButtonBusy(`btn-scan-gap-${id}`, false);
+        activeHeavyScan = null;
       }
     }
 
     async function scanAllOpenGaps() {
-      const btn = document.getElementById('btn-scan-all-gaps');
-      if (btn) btn.disabled = true;
-      showToast('Alle open inlichtingengaten worden gescand...', 'info');
+      if (activeHeavyScan) {
+        showToast(`Er loopt al een scan (${activeHeavyScan}). Wacht tot deze klaar is.`, 'warn');
+        return;
+      }
+      const openGaps = (appState.gaps || []).filter(g => g.status !== 'Gesloten');
+      if (openGaps.length === 0) {
+        showToast('Alle 10 gaten zijn gesloten.', 'info');
+        return;
+      }
+      activeHeavyScan = 'Alle open gaten';
+      setButtonBusy('btn-scan-all-gaps', true, 'Scannen...');
+      ProgressTracker.start('Alle open inlichtingengaten scannen', openGaps.length, `Start scan (${openGaps.length} open gaten)...`, { cancellable: true });
+
+      let totalNew = 0;
+      let totalDrive = 0;
+      let totalLive = 0;
+      let totalAlerts = 0;
+      let scannedCount = 0;
+      let errorCount = 0;
+
       try {
-        const res = await fetchWithTimeout('/api/gaps/scan-all', { method: 'POST' }, 180000);
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
-        showToast(`Scan klaar: ${body.scanned_gaps} gaten, ${body.new_findings} nieuwe treffers (${body.alerts_sent} Telegram-alerts).`, 'success');
+        for (let i = 0; i < openGaps.length; i++) {
+          if (ProgressTracker.isCancelled()) break;
+          const g = openGaps[i];
+          ProgressTracker.update(i, `Gat #${g.id}: ${String(g.title || '').slice(0, 60)}...`, `${totalNew} nieuw`);
+          setButtonBusy(`btn-scan-gap-${g.id}`, true, 'Bezig...');
+          try {
+            if (pendingGapSaves[g.id]) await pendingGapSaves[g.id];
+            const res = await fetchWithTimeout(`/api/gaps/${encodeURIComponent(g.id)}/scan`, { method: 'POST' }, 60000);
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+            scannedCount++;
+            totalNew += Number(body.new_findings || 0);
+            totalDrive += Number(body.drive_hits || 0);
+            totalLive += Number(body.live_hits || 0);
+            totalAlerts += Number(body.alerts_sent || 0);
+          } catch (e) {
+            errorCount++;
+            logConsole(`Scan fout voor Gat #${g.id}: ${e.message}`, 'WARN');
+          } finally {
+            setButtonBusy(`btn-scan-gap-${g.id}`, false);
+          }
+          ProgressTracker.update(i + 1, `Gat #${g.id} afgerond (${scannedCount}/${openGaps.length})`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
+        }
         await loadGapsFromServer();
-      } catch (err) {
-        showToast(`Scan open gaten mislukt: ${err.message}`, 'error');
+        const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
+        const errNote = errorCount ? ` • ${errorCount} fout(en)` : '';
+        ProgressTracker.finish(`Scan klaar${stoppedNote}: ${scannedCount}/${openGaps.length} gaten, ${totalNew} nieuwe treffers${errNote}.`, errorCount > 0 && scannedCount === 0, `${totalDrive} Drive • ${totalLive} live`);
+        showToast(`Scan klaar${stoppedNote}: ${scannedCount} gaten, ${totalNew} nieuwe treffers (${totalAlerts} Telegram-alerts).`, errorCount ? 'warn' : 'success');
       } finally {
-        if (btn) btn.disabled = false;
+        setButtonBusy('btn-scan-all-gaps', false);
+        activeHeavyScan = null;
+      }
+    }
+
+    function _renderScopedFindingsCard(containerId, heading, subtitle, gapIds, extraBannerHtml = '') {
+      const box = document.getElementById(containerId);
+      if (!box) return;
+      const scopedGaps = (appState.gaps || []).filter(g => gapIds.includes(Number(g.id)));
+      const allFindings = [];
+      let newestScan = '';
+      scopedGaps.forEach(g => {
+        if (g.last_scanned_at && String(g.last_scanned_at) > newestScan) newestScan = String(g.last_scanned_at);
+        (Array.isArray(g.findings) ? g.findings : []).forEach(f => {
+          allFindings.push({ ...f, gap_id: g.id });
+        });
+      });
+      allFindings.sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+
+      if (allFindings.length === 0 && !extraBannerHtml) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        return;
+      }
+
+      const newCount = allFindings.filter(f => f.status === 'NIEUW').length;
+      const lastScanLabel = newestScan ? newestScan.substring(0, 16).replace('T', ' ') + ' UTC' : 'Nog niet gescand';
+      box.classList.remove('hidden');
+      box.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-borderSubtle pb-2.5">
+          <div>
+            <h3 class="text-xs sm:text-sm font-bold text-white flex items-center gap-2">
+              <span>${escapeHtml(heading)}</span>
+              <span class="font-mono text-[10px] px-1.5 py-0.5 rounded ${newCount > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-slate-800 text-slate-300'}">${newCount} NIEUW / ${allFindings.length} TOTAAL</span>
+            </h3>
+            <p class="text-[11px] text-slate-400">${escapeHtml(subtitle)} • Laatste scan: ${escapeHtml(lastScanLabel)}</p>
+          </div>
+          <button onclick="switchTab('tab-gaps')" class="px-2.5 py-1 rounded-lg bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[11px] font-mono text-cyan-300 transition">Open in Gaten-tracker →</button>
+        </div>
+        ${extraBannerHtml}
+        ${allFindings.length > 0 ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-72 overflow-y-auto pr-1">${allFindings.slice(0, 10).map(f => renderFindingItemHtml(f, { showGapTag: true })).join('')}</div>` : '<p class="text-xs text-slate-400">Nog geen live treffers gevonden voor deze selectie.</p>'}
+      `;
+    }
+
+    function renderTemaLiveFindings() {
+      _renderScopedFindingsCard(
+        'tema-live-findings-card',
+        'Live Tema-Treffers (Gaten #8, #9, #10 — Drive + GDELT + RSS)',
+        'Automatisch verzameld rond 2,75t gari #2, Fresna/Gouderak Rod & High Court Accra / Kwabenya',
+        [8, 9, 10]
+      );
+    }
+
+    async function scanTemaDossiers() {
+      if (activeHeavyScan) {
+        showToast(`Er loopt al een scan (${activeHeavyScan}). Wacht tot deze klaar is.`, 'warn');
+        return;
+      }
+      const temaGapIds = [8, 9, 10];
+      activeHeavyScan = 'Tema-dossiers scan';
+      setButtonBusy('btn-scan-tema', true, 'Scannen...');
+      ProgressTracker.start('Tema Port-Matrix Scan (Gaten #8, #9, #10)', temaGapIds.length, 'Start gerichte Ghana/Tema-scan...', { cancellable: true });
+
+      let totalNew = 0;
+      let totalDrive = 0;
+      let totalLive = 0;
+      let done = 0;
+      let errors = 0;
+
+      try {
+        for (let i = 0; i < temaGapIds.length; i++) {
+          if (ProgressTracker.isCancelled()) break;
+          const gid = temaGapIds[i];
+          ProgressTracker.update(i, `Scannen Gat #${gid} (Drive FTS + GDELT + RSS)...`, `${totalNew} nieuw`);
+          try {
+            if (pendingGapSaves[gid]) await pendingGapSaves[gid];
+            const res = await fetchWithTimeout(`/api/gaps/${gid}/scan`, { method: 'POST' }, 60000);
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+            done++;
+            totalNew += Number(body.new_findings || 0);
+            totalDrive += Number(body.drive_hits || 0);
+            totalLive += Number(body.live_hits || 0);
+          } catch (e) {
+            errors++;
+          }
+          ProgressTracker.update(i + 1, `Gat #${gid} klaar`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
+        }
+        await loadGapsFromServer();
+        ProgressTracker.finish(`Tema-scan klaar: ${done}/${temaGapIds.length} dossiers, ${totalNew} nieuwe treffers.`, errors > 0 && done === 0, `${totalDrive} Drive • ${totalLive} live`);
+        showToast(`Tema-scan klaar: ${totalNew} nieuwe treffers (${totalDrive} Drive, ${totalLive} live).`, errors ? 'warn' : 'success');
+      } finally {
+        setButtonBusy('btn-scan-tema', false);
+        activeHeavyScan = null;
+      }
+    }
+
+    let lastMaritimeOpenSkyMsg = '';
+
+    function renderMaritimeLiveFindings() {
+      const banner = lastMaritimeOpenSkyMsg
+        ? `<div class="p-2.5 rounded-lg bg-obsidian border border-cyan-500/30 text-[11px] font-mono text-cyan-200">${escapeHtml(lastMaritimeOpenSkyMsg)}</div>`
+        : '';
+      _renderScopedFindingsCard(
+        'maritime-live-findings-card',
+        'Live Maritieme & Luchtvaart-Treffers (Gaten #2, #3, #4 + OpenSky)',
+        'Corridor West-Afrika, Liberiaanse tail-number sporen, Nisa/Tunaryan schepen & Dubai UBO-bruggen',
+        [2, 3, 4],
+        banner
+      );
+    }
+
+    async function scanMaritimeAndAviation() {
+      if (activeHeavyScan) {
+        showToast(`Er loopt al een scan (${activeHeavyScan}). Wacht tot deze klaar is.`, 'warn');
+        return;
+      }
+      const gapIds = [2, 3, 4];
+      const totalSteps = 5;
+      activeHeavyScan = 'Maritiem & Luchtvaart scan';
+      setButtonBusy('btn-scan-maritime', true, 'Scannen...');
+      ProgressTracker.start('Maritiem & Luchtvaart Corridor Scan', totalSteps, 'OpenSky server + browser corridor scan...', { cancellable: true });
+
+      let totalNew = 0;
+      let totalDrive = 0;
+      let totalLive = 0;
+      let errors = 0;
+
+      try {
+        try {
+          const [, osItems] = await Promise.all([
+            fetchWithTimeout('/api/run-check?jobs=aviation', { method: 'POST' }, 25000).catch(() => null),
+            fetchLayer4OpenSky()
+          ]);
+          if (Array.isArray(osItems) && osItems[0]) {
+            lastMaritimeOpenSkyMsg = `${osItems[0].title} — ${osItems[0].snippet}`;
+          }
+        } catch (e) {
+          errors++;
+        }
+        ProgressTracker.update(1, 'OpenSky Luchtvaart-corridor bijgewerkt, start maritieme gaten...');
+
+        for (let i = 0; i < gapIds.length; i++) {
+          if (ProgressTracker.isCancelled()) break;
+          const gid = gapIds[i];
+          ProgressTracker.update(1 + i, `Scannen maritiem/luchtvaart Gat #${gid}...`, `${totalNew} nieuw`);
+          try {
+            if (pendingGapSaves[gid]) await pendingGapSaves[gid];
+            const res = await fetchWithTimeout(`/api/gaps/${gid}/scan`, { method: 'POST' }, 60000);
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+            totalNew += Number(body.new_findings || 0);
+            totalDrive += Number(body.drive_hits || 0);
+            totalLive += Number(body.live_hits || 0);
+          } catch (e) {
+            errors++;
+          }
+          ProgressTracker.update(2 + i, `Gat #${gid} klaar`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
+        }
+
+        await Promise.all([loadVesselsFromServer(), loadGapsFromServer()]);
+        ProgressTracker.finish(`Maritieme & luchtvaartscan klaar: ${totalNew} nieuwe treffers.`, errors > 0 && totalNew === 0, `${totalDrive} Drive • ${totalLive} live`);
+        showToast(`Maritieme & luchtvaartscan voltooid (${totalNew} nieuwe treffers).`, errors ? 'warn' : 'success');
+      } finally {
+        setButtonBusy('btn-scan-maritime', false);
+        activeHeavyScan = null;
+      }
+    }
+
+    function renderVaultPendingBanner() {
+      const banner = document.getElementById('vault-pending-banner');
+      if (!banner) return;
+      const newCount = (appState.gaps || []).reduce((acc, g) => acc + Number(g.new_count || 0), 0);
+      if (newCount <= 0) {
+        banner.classList.add('hidden');
+        banner.innerHTML = '';
+        return;
+      }
+      banner.classList.remove('hidden');
+      banner.innerHTML = `
+        <span class="text-amber-200 font-semibold">${newCount} nieuwe treffer(s) uit inlichtingengaten wachten op beoordeling of opname in de Bewijskluis.</span>
+        <button onclick="switchTab('tab-gaps')" class="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold transition">Bekijk in Tab 3 →</button>
+      `;
+    }
+
+    async function refreshVaultAndCheckFindings() {
+      setButtonBusy('btn-vault-scan', true, 'Verversen...');
+      ProgressTracker.start('Bewijskluis & Treffers verversen', 2, 'Ophalen opgeslagen bewijsstukken...');
+      try {
+        await loadVaultFromServer();
+        ProgressTracker.update(1, 'Controleren nieuwe inlichtingentreffers...');
+        await loadGapsFromServer();
+        const newCount = (appState.gaps || []).reduce((acc, g) => acc + Number(g.new_count || 0), 0);
+        ProgressTracker.finish(`Bewijskluis up-to-date (${appState.vault.length} stukken, ${newCount} nieuwe treffers).`, false, `${appState.vault.length} bewijs`);
+        showToast(`Bewijskluis ververst (${appState.vault.length} stukken, ${newCount} nieuwe treffers).`, 'success');
+      } catch (err) {
+        ProgressTracker.finish(`Verversen mislukt: ${err.message}`, true);
+      } finally {
+        setButtonBusy('btn-vault-scan', false);
       }
     }
 
@@ -2741,14 +3316,21 @@
     }
 
     async function sendTelegramBriefing() {
-      showToast('Telegram briefing versturen...', 'info');
+      setButtonBusy('btn-tg-briefing', true, 'Versturen...');
+      setButtonBusy('btn-logbook-tg', true, 'Versturen...');
+      ProgressTracker.start('Telegram Operationele Briefing', 1, 'Briefing samenstellen en verzenden...');
       try {
         const res = await fetchWithTimeout('/api/telegram/briefing', { method: 'POST' }, 15000);
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+        ProgressTracker.finish('Operationele briefing verzonden via Telegram.', false);
         showToast('Operationele briefing verzonden via Telegram.', 'success');
       } catch (err) {
+        ProgressTracker.finish(`Telegram briefing mislukt: ${err.message}`, true);
         showToast(`Telegram: ${err.message}`, 'error');
+      } finally {
+        setButtonBusy('btn-tg-briefing', false);
+        setButtonBusy('btn-logbook-tg', false);
       }
     }
 
@@ -2768,11 +3350,6 @@
         KRITIEK: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
         HOOG: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
         GEMIDDELD: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
-      };
-      const srcColors = {
-        DRIVE: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-        GDELT: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
-        RSS: 'bg-amber-500/15 text-amber-300 border-amber-500/30'
       };
       container.innerHTML = appState.gaps.map(g => {
         const queriesStr = Array.isArray(g.scan_queries) ? g.scan_queries.join(', ') : '';
@@ -2812,26 +3389,7 @@
               <div class="pt-2 border-t border-borderSubtle/70 space-y-1.5">
                 <div class="text-[10px] font-mono uppercase tracking-wider text-slate-400">Gevonden treffers (${findings.length})</div>
                 <div class="space-y-1.5 max-h-60 overflow-y-auto pr-1">
-                  ${findings.slice(0, 8).map(f => {
-                    const safeUrl = typeof f.url === 'string' && /^https?:\/\//i.test(f.url) ? f.url : '';
-                    return `
-                    <div class="p-2 rounded-lg bg-obsidian border border-borderSubtle space-y-1">
-                      <div class="flex flex-wrap items-center justify-between gap-1">
-                        <div class="flex items-center gap-1.5">
-                          <span class="text-[9px] font-mono px-1.5 py-0.5 rounded border ${srcColors[f.source_type] || ''}">${escapeHtml(f.source_type)}</span>
-                          <span class="text-[9px] font-mono text-slate-400">${escapeHtml(f.severity)} • ${escapeHtml(f.status)}</span>
-                        </div>
-                        <div class="flex items-center gap-1">
-                          ${f.doc_id ? `<button onclick="openDocumentReader(${Number(f.doc_id)})" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-cyan-300">Lees doc</button>` : (safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-cyan-300">Open ↗</a>` : '')}
-                          <button onclick="promoteFinding(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-[10px] text-emerald-300" title="Zet in Bewijskluis">→ Kluis</button>
-                          <button onclick="sendFindingTelegram(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-cyan-600/20 hover:bg-cyan-600/30 text-[10px] text-cyan-300" title="Stuur naar Telegram">TG</button>
-                          <button onclick="ignoreFinding(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-slate-800 hover:text-rose-400 text-[10px] text-slate-400" title="Negeer">✕</button>
-                        </div>
-                      </div>
-                      <div class="text-[11px] font-semibold text-white">${escapeHtml(f.title)}</div>
-                      ${f.snippet ? `<div class="text-[10px] text-slate-400 line-clamp-2">${formatHighlightedSnippet(f.snippet)}</div>` : ''}
-                    </div>`;
-                  }).join('')}
+                  ${findings.slice(0, 8).map(f => renderFindingItemHtml(f)).join('')}
                 </div>
               </div>
             ` : ''}
@@ -3041,9 +3599,10 @@
       `).join('');
     }
 
-    async function logLiveCheckToLogbook() {
+    async function logLiveCheckToLogbook(triggerBtn = null) {
+      setButtonBusy(triggerBtn, true, 'Opslaan...');
       const num = appState.logbook.length + 1;
-      const nowUtc = new Date().toISOString().substring(0, 16).replace('T', ' ') + ' UTC';
+      const nowUtc = formatUtcNowShort();
       const count = lastLiveItems.length;
       const summary = `Handmatige controleronde via Command Center v4.5 (${count} live/baseline items). Open gaten: ${appState.gaps.filter(g => g.status !== 'Gesloten').length}/${appState.gaps.length}.`;
       try {
@@ -3059,11 +3618,24 @@
           return;
         }
       } catch (e) {}
+      finally {
+        setButtonBusy(triggerBtn, false);
+      }
       appState.logbook.unshift({ id: 'check-' + Date.now(), title: `Check #${num} — ${nowUtc}`, status: appState.stoplicht, summary });
       saveState();
       renderLogbook();
       document.getElementById('kpi-last-check').textContent = `Check #${num} — ${nowUtc}`;
       showToast(`Check #${num} toegevoegd aan logboek.`, 'success');
+    }
+
+    async function runFullOsintCheckAndLog() {
+      setButtonBusy('btn-logbook-scan', true, 'Checken...');
+      try {
+        const ran = await runFullOsintCheck();
+        if (ran) await logLiveCheckToLogbook();
+      } finally {
+        setButtonBusy('btn-logbook-scan', false);
+      }
     }
 
     function buildNotebookMarkdown() {
@@ -3146,6 +3718,9 @@
       renderLiveFeed([]);
       renderTemaMatrix();
       renderGaps();
+      renderTemaLiveFindings();
+      renderMaritimeLiveFindings();
+      renderVaultPendingBanner();
       selectGraphNode('leijdekkers');
       renderMaritimeTable();
       renderVault();
@@ -3264,20 +3839,60 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
     }
 
     async function syncGoogleDrive(force = false) {
-      const btn = document.getElementById(force ? 'btn-drive-force' : 'btn-drive-sync');
-      if (btn) btn.disabled = true;
+      if (activeHeavyScan) {
+        showToast(`Er loopt al een scan (${activeHeavyScan}). Wacht tot deze klaar is.`, 'warn');
+        return;
+      }
+      const btnId = force ? 'btn-drive-force' : 'btn-drive-sync';
+      const lineEl = document.getElementById('drive-sync-progress-line');
+      activeHeavyScan = 'Google Drive Sync';
+      setButtonBusy(btnId, true, force ? 'Her-sync...' : 'Syncen...');
+      if (lineEl) {
+        lineEl.classList.remove('hidden');
+        lineEl.textContent = 'Google Drive map indexeren...';
+      }
+      ProgressTracker.start(force ? 'Google Drive Volledige Her-sync' : 'Google Drive Incrementele Sync', 100, 'Bestandenlijst ophalen uit Google Drive...');
       showToast('Google Drive sync gestart...', 'info');
+
+      let pollId = null;
       try {
+        pollId = setInterval(async () => {
+          try {
+            const pRes = await fetchWithTimeout('/api/drive/sync/progress', {}, 3000);
+            if (!pRes.ok) return;
+            const p = await pRes.json();
+            const total = Number(p.total || 0);
+            const processed = Number(p.processed || 0);
+            const statsTxt = `${Number(p.synced || 0)} bijgewerkt • ${Number(p.unchanged || 0)} ongewijzigd`;
+            if (p.phase === 'listing') {
+              ProgressTracker.update(0, 'Bestandenlijst ophalen uit Google Drive...', '', 100);
+              if (lineEl) lineEl.textContent = 'Bestandenlijst ophalen uit Google Drive...';
+            } else if (total > 0) {
+              const fname = p.current_file ? `: ${String(p.current_file).slice(0, 48)}` : '';
+              const detail = `Bestand ${processed}/${total}${fname}`;
+              ProgressTracker.update(processed, detail, statsTxt, total);
+              if (lineEl) lineEl.textContent = `${detail} (${statsTxt})`;
+            }
+          } catch (e) {}
+        }, 700);
+
         const res = await fetchWithTimeout(`/api/drive/sync?force=${force ? 'true' : 'false'}`, { method: 'POST' }, 180000);
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
         const errCount = Array.isArray(data.errors) ? data.errors.length : 0;
-        showToast(`Drive sync klaar: ${data.synced} bijgewerkt, ${data.unchanged} ongewijzigd, ${data.removed} verwijderd${errCount ? ` (${errCount} fouten)` : ''}.`, errCount ? 'info' : 'success');
+        const msg = `Drive sync klaar: ${data.synced} bijgewerkt, ${data.unchanged} ongewijzigd, ${data.removed} verwijderd${errCount ? ` (${errCount} fouten)` : ''}.`;
+        if (lineEl) lineEl.textContent = msg;
+        ProgressTracker.finish(msg, errCount > 0 && Number(data.synced || 0) === 0, `${data.total || 0} docs`);
+        showToast(msg, errCount ? 'info' : 'success');
         await Promise.all([loadDriveStatus(), loadDocumentsFromServer()]);
       } catch (err) {
+        if (lineEl) lineEl.textContent = `Drive sync mislukt: ${err.message}`;
+        ProgressTracker.finish(`Drive sync: ${err.message}`, true);
         showToast(`Drive sync: ${err.message}`, 'error');
       } finally {
-        if (btn) btn.disabled = false;
+        if (pollId) clearInterval(pollId);
+        setButtonBusy(btnId, false);
+        activeHeavyScan = null;
       }
     }
 

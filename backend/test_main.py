@@ -908,3 +908,87 @@ def test_seed_defaults_schema_constraints_and_ensure_schema_isolation(monkeypatc
     assert "CREATE TABLE IF NOT EXISTS intelligence_gaps" in joined
     assert "CREATE TABLE IF NOT EXISTS gap_findings" in joined
     assert "CREATE TABLE IF NOT EXISTS evidence_vault" in joined
+
+
+def test_drive_sync_progress_callbacks_and_endpoints(monkeypatch, tmp_path):
+    import drive_sync
+
+    sa_file = tmp_path / "sa.json"
+    sa_file.write_text("{}")
+
+    files = [
+        {"id": "f1", "name": "Doc1.txt", "mimeType": "text/plain", "folder_path": "", "size": 10, "modifiedTime": "2026-12-18T00:00:00Z"},
+        {"id": "f2", "name": "Doc2.txt", "mimeType": "text/plain", "folder_path": "", "size": 12, "modifiedTime": "2026-12-18T00:01:00Z"},
+    ]
+    monkeypatch.setattr(drive_sync, "get_access_token", lambda p: "tok")
+    monkeypatch.setattr(drive_sync, "list_drive_files_recursive", lambda c, h, fid: (files, False))
+    monkeypatch.setattr(drive_sync, "fetch_file_text", lambda c, h, m: (f"Text of {m['name']}", 0))
+
+    fake_cur = MagicMock()
+    fake_cur.fetchall.return_value = []
+    fake_cur.fetchone.return_value = {"total": 2}
+    fake_conn = MagicMock()
+    fake_conn.cursor.return_value = fake_cur
+
+    events = []
+    res = drive_sync.sync_drive_to_db(
+        lambda: fake_conn,
+        "folder-1",
+        str(sa_file),
+        progress_cb=lambda info: events.append((info["phase"], info["processed"], info["total"], info["current_file"])),
+    )
+    assert res["synced"] == 2
+    assert events[0][0] == "listing"
+    assert ("syncing", 0, 2, "") in events
+    assert ("syncing", 1, 2, "Doc1.txt") in events
+    assert ("syncing", 2, 2, "Doc2.txt") in events
+    assert events[-1][0] == "completed" and events[-1][1] == 2
+
+
+def test_progress_endpoints_and_selective_run_check(monkeypatch):
+    client = TestClient(main.app)
+
+    ran = []
+    monkeypatch.setattr(main, "cron_fetch_news", lambda: ran.append("news"))
+    monkeypatch.setattr(main, "cron_fetch_gdelt", lambda: ran.append("gdelt"))
+    monkeypatch.setattr(main, "cron_fetch_aviation", lambda: ran.append("aviation"))
+    monkeypatch.setattr(main, "cron_sync_drive", lambda: ran.append("drive"))
+
+    r_bad = client.post("/api/run-check?jobs=unknown")
+    assert r_bad.status_code == 422
+
+    r_av = client.post("/api/run-check?jobs=aviation")
+    assert r_av.status_code == 200
+    assert r_av.json() == {"status": "check_completed", "jobs": ["aviation"]}
+    assert ran == ["aviation"]
+
+    p_check = client.get("/api/run-check/progress")
+    assert p_check.status_code == 200
+    assert p_check.json()["running"] is False
+    assert p_check.json()["percent"] == 100
+    assert p_check.json()["jobs_completed"] == ["aviation"]
+
+    p_drive = client.get("/api/drive/sync/progress")
+    assert p_drive.status_code == 200
+    assert "running" in p_drive.json() and "phase" in p_drive.json()
+
+
+def test_frontend_has_all_page_scan_buttons_and_progress_tracker():
+    html = (main.os.path.dirname(main.__file__) + "/../frontend/index.html")
+    with open(html, encoding="utf-8") as f:
+        content = f.read()
+    for required_id in (
+        "global-progress-wrap",
+        "btn-run-check",
+        "btn-overview-scan",
+        "btn-test-connections",
+        "btn-scan-tema",
+        "btn-scan-all-gaps",
+        "btn-scan-maritime",
+        "btn-vault-scan",
+        "btn-logbook-scan",
+        "btn-drive-sync",
+        "drive-sync-progress-line",
+        "ProgressTracker",
+    ):
+        assert required_id in content, f"Missing UI element/tracker: {required_id}"
