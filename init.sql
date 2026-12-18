@@ -101,6 +101,9 @@ CREATE TABLE IF NOT EXISTS gap_findings (
 );
 
 CREATE INDEX IF NOT EXISTS gap_findings_gap_idx ON gap_findings(gap_id, status);
+CREATE INDEX IF NOT EXISTS gap_findings_found_at_idx ON gap_findings(found_at DESC);
+CREATE INDEX IF NOT EXISTS osint_events_cat_created_idx ON osint_events(category, created_at DESC);
+CREATE INDEX IF NOT EXISTS check_runs_ran_at_idx ON check_runs(ran_at DESC);
 
 CREATE TABLE IF NOT EXISTS evidence_vault (
     id SERIAL PRIMARY KEY,
