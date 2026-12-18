@@ -24,6 +24,7 @@ DRIVE_SYNC_LOCK = threading.Lock()
 GAP_SCAN_LOCK = threading.Lock()
 RUN_CHECK_LOCK = threading.Lock()
 PROGRESS_LOCK = threading.Lock()
+_CHECK_CTX = threading.local()
 
 DRIVE_SYNC_PROGRESS: dict = {
     "running": False,
@@ -117,6 +118,45 @@ app.add_middleware(
 def get_conn():
     return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
 
+
+def _record_layer_status(layer: str, status: str, detail: str, count: int = 0) -> None:
+    """Persist last execution telemetry for an OSINT engine layer in app_settings."""
+    payload = json.dumps(
+        {
+            "status": str(status)[:20],
+            "detail": str(detail)[:240],
+            "count": int(count or 0),
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    conn = None
+    try:
+        conn = get_conn()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """INSERT INTO app_settings (key, value, updated_at)
+                   VALUES (%s, %s, NOW())
+                   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()""",
+                (f"layer_status_{layer}", payload),
+            )
+            conn.commit()
+        finally:
+            cur.close()
+    except Exception as exc:
+        logger.debug("Skipping layer telemetry write for %s: %s", layer, type(exc).__name__)
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
 def send_alert(message: str) -> bool:
     ok, _ = actions.send_telegram_message(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, message)
     return ok
@@ -147,7 +187,7 @@ def insert_event(cur, source: str, title, url, alerts: list) -> bool:
         alerts.append(f"[{severity}] Nieuwe OSINT-hit:\n{title}\n{url}")
     return True
 
-def cron_fetch_news():
+def cron_fetch_news() -> bool:
     queries = [
         "Jos Leijdekkers",
         "Bolle Jos Sierra Leone",
@@ -157,33 +197,58 @@ def cron_fetch_news():
         "Duazon Liberia",
         "Sierra Leone Bio Adebayor",
     ]
+    fetched_entries: list[tuple[str | None, str | None]] = []
+    feed_errors = 0
+    for q in queries:
+        rss_url = f"https://news.google.com/rss/search?q={q.replace(' ', '+')}&hl=nl&gl=NL&ceid=NL:nl"
+        try:
+            resp = httpx.get(rss_url, timeout=10, follow_redirects=True)
+            if resp.status_code != 200:
+                feed_errors += 1
+                continue
+            feed = feedparser.parse(resp.text)
+            for entry in list(feed.entries[:5]):
+                fetched_entries.append((getattr(entry, "title", None), getattr(entry, "link", None)))
+        except Exception:
+            feed_errors += 1
+
+    total_fetched = len(fetched_entries)
+    if total_fetched == 0 and feed_errors == len(queries):
+        _record_layer_status("rss", "WARN", "RSS feeds niet bereikbaar", 0)
+        return False
+
     new_hits = 0
     alerts = []
-    conn = get_conn()
     try:
-        cur = conn.cursor()
+        conn = get_conn()
         try:
-            for q in queries:
-                rss_url = f"https://news.google.com/rss/search?q={q.replace(' ', '+')}&hl=nl&gl=NL&ceid=NL:nl"
-                feed = feedparser.parse(rss_url)
-                for entry in feed.entries[:5]:
-                    if insert_event(cur, "RSS", getattr(entry, "title", None), getattr(entry, "link", None), alerts):
+            cur = conn.cursor()
+            try:
+                for title, link in fetched_entries:
+                    if insert_event(cur, "RSS", title, link, alerts):
                         new_hits += 1
-            cur.execute(
-                "INSERT INTO check_runs (trigger_type, stoplicht_status, summary) VALUES (%s, %s, %s)",
-                ("CRON", "GROEN", f"RSS-ronde voltooid: {new_hits} nieuwe berichten."),
-            )
-            conn.commit()
+                if not getattr(_CHECK_CTX, "in_manual_check", False):
+                    cur.execute(
+                        "INSERT INTO check_runs (trigger_type, stoplicht_status, summary) VALUES (%s, %s, %s)",
+                        ("CRON", "GROEN", f"RSS-ronde voltooid: {new_hits} nieuwe berichten."),
+                    )
+                conn.commit()
+            finally:
+                cur.close()
         finally:
-            cur.close()
-    finally:
-        conn.close()
-    for a in alerts:
-        send_alert(a)
+            conn.close()
+        _record_layer_status("rss", "OK", f"{total_fetched} opgehaald, {new_hits} nieuw", total_fetched)
+        for a in alerts:
+            send_alert(a)
+        return True
+    except Exception as exc:
+        logger.warning("RSS DB store failed: %s", type(exc).__name__)
+        _record_layer_status("rss", "WARN", f"RSS fout ({type(exc).__name__})", total_fetched)
+        return False
 
 GDELT_QUERY = '("Jos Leijdekkers" OR "Tema Port" cocaine OR "Sierra Leone" Bio OR "Duazon" Liberia)'
 
-def cron_fetch_gdelt():
+def cron_fetch_gdelt() -> bool:
     try:
         r = httpx.get(
             "https://api.gdeltproject.org/api/v2/doc/doc",
@@ -191,26 +256,32 @@ def cron_fetch_gdelt():
             timeout=15,
         )
         if r.status_code != 200:
-            return
+            _record_layer_status("gdelt", "WARN", f"GDELT HTTP {r.status_code}", 0)
+            return False
         articles = r.json().get("articles") or []
         alerts = []
+        new_hits = 0
         conn = get_conn()
         try:
             cur = conn.cursor()
             try:
                 for a in articles:
-                    insert_event(cur, "GDELT", a.get("title"), a.get("url"), alerts)
+                    if insert_event(cur, "GDELT", a.get("title"), a.get("url"), alerts):
+                        new_hits += 1
                 conn.commit()
             finally:
                 cur.close()
         finally:
             conn.close()
+        _record_layer_status("gdelt", "OK", f"{len(articles)} artikelen, {new_hits} nieuw", len(articles))
         for a in alerts:
             send_alert(a)
-    except Exception:
-        pass
+        return True
+    except Exception as exc:
+        _record_layer_status("gdelt", "WARN", f"GDELT fout ({type(exc).__name__})", 0)
+        return False
 
-def cron_fetch_aviation():
+def cron_fetch_aviation() -> bool:
     url = "https://opensky-network.org/api/states/all?lamin=4.5&lomin=-18.0&lamax=15.5&lomax=1.0"
     try:
         r = httpx.get(url, timeout=15)
@@ -231,8 +302,13 @@ def cron_fetch_aviation():
                     cur.close()
             finally:
                 conn.close()
+            _record_layer_status("aviation", "OK", f"{len(states)} toestellen actief", len(states))
+            return True
+        _record_layer_status("aviation", "WARN", f"OpenSky HTTP {r.status_code}", 0)
+        return False
     except Exception:
-        pass
+        _record_layer_status("aviation", "WARN", "OpenSky rate-limit/timeout", 0)
+        return False
 
 def _run_drive_sync_locked(force: bool) -> dict:
     """Execute Google Drive sync while caller holds DRIVE_SYNC_LOCK."""
@@ -250,29 +326,39 @@ def _run_drive_sync_locked(force: bool) -> dict:
         errors=0,
     )
     try:
-        return drive_sync.sync_drive_to_db(
+        res = drive_sync.sync_drive_to_db(
             get_conn,
             GDRIVE_FOLDER_ID,
             GDRIVE_SERVICE_ACCOUNT_FILE,
             force=force,
             progress_cb=_make_drive_progress_cb(),
         )
-    except Exception:
+        _record_layer_status(
+            "drive",
+            "OK",
+            f"{int(res.get('total') or 0)} docs ({int(res.get('synced') or 0)} bijgewerkt)",
+            int(res.get("total") or 0),
+        )
+        return res
+    except Exception as exc:
         _update_progress(DRIVE_SYNC_PROGRESS, running=False, phase="error")
+        _record_layer_status("drive", "ERROR", f"Sync fout ({type(exc).__name__})", 0)
         raise
     finally:
         _update_progress(DRIVE_SYNC_PROGRESS, running=False)
 
 
-def cron_sync_drive():
+def cron_sync_drive() -> bool:
     if not GDRIVE_FOLDER_ID or not os.path.isfile(GDRIVE_SERVICE_ACCOUNT_FILE):
-        return
+        return False
     if not DRIVE_SYNC_LOCK.acquire(blocking=False):
-        return
+        return False
     try:
         _run_drive_sync_locked(force=False)
+        return True
     except Exception:
         logger.exception("Scheduled Google Drive sync failed")
+        return False
     finally:
         DRIVE_SYNC_LOCK.release()
 
@@ -534,6 +620,8 @@ def manual_check(jobs: str | None = None):
 
     total_steps = len(selected_names)
     jobs_ran = []
+    jobs_failed = []
+    _CHECK_CTX.in_manual_check = True
     try:
         _update_progress(
             RUN_CHECK_PROGRESS,
@@ -555,9 +643,13 @@ def manual_check(jobs: str | None = None):
                 jobs_completed=list(jobs_ran),
             )
             try:
-                available_jobs[name]()
-                jobs_ran.append(name)
+                res = available_jobs[name]()
+                if res is False:
+                    jobs_failed.append(name)
+                else:
+                    jobs_ran.append(name)
             except Exception:
+                jobs_failed.append(name)
                 logger.exception("Manual check job %s failed", name)
             _update_progress(
                 RUN_CHECK_PROGRESS,
@@ -568,8 +660,42 @@ def manual_check(jobs: str | None = None):
                 current_job="" if idx == total_steps else name,
                 jobs_completed=list(jobs_ran),
             )
-        return {"status": "check_completed", "jobs": jobs_ran}
+        if jobs_ran and jobs_ran != ["aviation"]:
+            conn = None
+            try:
+                conn = get_conn()
+                cur = conn.cursor()
+                try:
+                    cur.execute("SELECT value FROM app_settings WHERE key = 'stoplicht'")
+                    st_row = cur.fetchone()
+                    st_val = st_row["value"] if isinstance(st_row, dict) and st_row.get("value") else "ORANJE"
+                    note = f" (overgeslagen/waarschuwing: {', '.join(jobs_failed)})" if jobs_failed else ""
+                    cur.execute(
+                        "INSERT INTO check_runs (trigger_type, stoplicht_status, summary) VALUES (%s, %s, %s)",
+                        ("MANUAL", st_val, f"Server OSINT-check voltooid ({', '.join(jobs_ran)}){note}."),
+                    )
+                    conn.commit()
+                finally:
+                    cur.close()
+            except Exception:
+                logger.debug("Skipping manual_check check_runs insert", exc_info=True)
+                if conn is not None:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        resp = {"status": "check_completed", "jobs": jobs_ran}
+        if jobs_failed:
+            resp["jobs_failed"] = jobs_failed
+        return resp
     finally:
+        _CHECK_CTX.in_manual_check = False
         _update_progress(
             RUN_CHECK_PROGRESS,
             running=False,
@@ -951,10 +1077,134 @@ def get_app_state():
         try:
             cur.execute("SELECT value FROM app_settings WHERE key = 'stoplicht'")
             row = cur.fetchone()
-            stoplicht = row["value"] if row else "ORANJE"
+            stoplicht = row["value"] if isinstance(row, dict) and row.get("value") else "ORANJE"
+
+            cur.execute(
+                """SELECT id, trigger_type, stoplicht_status, ran_at, summary
+                   FROM check_runs
+                   ORDER BY ran_at DESC, id DESC
+                   LIMIT 1"""
+            )
+            last_check = cur.fetchone()
+
+            cur.execute("SELECT key, value FROM app_settings WHERE key LIKE 'layer_status_%'")
+            layer_settings: dict[str, dict] = {}
+            for srow in cur.fetchall() or []:
+                key = str(srow.get("key") or "")
+                lname = key.removeprefix("layer_status_")
+                try:
+                    parsed = json.loads(srow.get("value") or "{}")
+                    if isinstance(parsed, dict):
+                        layer_settings[lname] = parsed
+                except Exception:
+                    pass
+
+            cur.execute("SELECT COUNT(*) AS cnt, MAX(synced_at) AS ts FROM dossier_documents")
+            drow = cur.fetchone() or {}
+            doc_cnt = int(drow.get("cnt") or 0)
+            doc_ts = drow.get("ts")
+
+            cur.execute(
+                """SELECT source, COUNT(*) AS cnt, MAX(created_at) AS ts
+                   FROM osint_events
+                   WHERE category = 'NEWS'
+                   GROUP BY source"""
+            )
+            news_by_src = {str(r["source"]).upper(): r for r in (cur.fetchall() or []) if r.get("source")}
+
+            cur.execute(
+                """SELECT COUNT(*) AS cnt, MAX(created_at) AS ts
+                   FROM osint_events
+                   WHERE category = 'AVIATION'"""
+            )
+            av_row = cur.fetchone() or {}
+            av_cnt = int(av_row.get("cnt") or 0)
+            av_ts = av_row.get("ts")
+            cur.execute(
+                """SELECT title FROM osint_events
+                   WHERE category = 'AVIATION'
+                   ORDER BY created_at DESC, id DESC
+                   LIMIT 1"""
+            )
+            av_latest = cur.fetchone() or {}
+
+            def _iso(val):
+                return val.isoformat() if hasattr(val, "isoformat") else val
+
+            def _safe_int(val, default: int = 0) -> int:
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    return default
+
+            def _merge_layer(name: str, fallback_cnt: int, fallback_detail: str, fallback_ts) -> dict:
+                saved = layer_settings.get(name)
+                if saved:
+                    raw_cnt = saved.get("count")
+                    cnt = _safe_int(raw_cnt, fallback_cnt) if raw_cnt is not None else fallback_cnt
+                    return {
+                        "status": str(saved.get("status") or "OK"),
+                        "detail": str(saved.get("detail") or fallback_detail),
+                        "count": cnt,
+                        "checked_at": saved.get("checked_at") or _iso(fallback_ts),
+                    }
+                if fallback_cnt > 0:
+                    return {
+                        "status": "OK",
+                        "detail": fallback_detail,
+                        "count": int(fallback_cnt),
+                        "checked_at": _iso(fallback_ts),
+                    }
+                return {"status": "IDLE", "detail": "", "count": 0, "checked_at": None}
+
+            gdelt_fb = news_by_src.get("GDELT", {})
+            rss_fb = news_by_src.get("RSS", {})
+            gdelt_cnt = int(gdelt_fb.get("cnt") or 0)
+            rss_cnt = int(rss_fb.get("cnt") or 0)
+
+            layers = {
+                "drive": _merge_layer("drive", doc_cnt, f"{doc_cnt} geïndexeerde documenten", doc_ts),
+                "gdelt": _merge_layer("gdelt", gdelt_cnt, f"{gdelt_cnt} opgeslagen berichten", gdelt_fb.get("ts")),
+                "rss": _merge_layer("rss", rss_cnt, f"{rss_cnt} opgeslagen berichten", rss_fb.get("ts")),
+                "aviation": _merge_layer(
+                    "aviation",
+                    av_cnt,
+                    str(av_latest.get("title") or f"{av_cnt} corridor-scans"),
+                    av_ts,
+                ),
+            }
+
+            cur.execute(
+                """SELECT COUNT(*) AS total,
+                          COALESCE(SUM(CASE WHEN status = 'Gesloten' THEN 1 ELSE 0 END), 0) AS closed,
+                          COALESCE(SUM(CASE WHEN last_scanned_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS scanned,
+                          MAX(last_scanned_at) AS last_scanned_at
+                   FROM intelligence_gaps"""
+            )
+            grow = cur.fetchone() or {}
+            cur.execute(
+                """SELECT COUNT(*) AS total_findings,
+                          COALESCE(SUM(CASE WHEN status = 'NIEUW' THEN 1 ELSE 0 END), 0) AS new_findings
+                   FROM gap_findings"""
+            )
+            frow = cur.fetchone() or {}
+            cur.execute("SELECT COUNT(*) AS cnt FROM watchlist_vessels")
+            vrow = cur.fetchone() or {}
+
             return {
                 "stoplicht": stoplicht,
                 "telegram_configured": bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID),
+                "last_check": last_check,
+                "layers": layers,
+                "gaps_summary": {
+                    "total": int(grow.get("total") or 0),
+                    "closed": int(grow.get("closed") or 0),
+                    "scanned": int(grow.get("scanned") or 0),
+                    "last_scanned_at": _iso(grow.get("last_scanned_at")),
+                    "total_findings": int(frow.get("total_findings") or 0),
+                    "new_findings": int(frow.get("new_findings") or 0),
+                },
+                "vessels_count": int(vrow.get("cnt") or 0),
             }
         finally:
             cur.close()
