@@ -1610,6 +1610,18 @@ def promote_finding_to_vault(finding_id: int, req: FindingPromoteRequest | None 
             )
             vault_row = cur.fetchone()
             cur.execute("UPDATE gap_findings SET status = 'GEVERIFIEERD' WHERE id = %s", (finding_id,))
+            if finding.get("gap_id") is not None:
+                cur.execute(
+                    """UPDATE intelligence_gaps
+                          SET status = CASE
+                                         WHEN status = 'Open' THEN 'In Onderzoek'
+                                         WHEN status = 'In Onderzoek' THEN 'Gedeeltelijk'
+                                         ELSE status
+                                       END,
+                              updated_at = NOW()
+                        WHERE id = %s AND status IN ('Open', 'In Onderzoek')""",
+                    (finding["gap_id"],),
+                )
             conn.commit()
             return vault_row
         except HTTPException:
