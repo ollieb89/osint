@@ -655,6 +655,7 @@ def test_actions_scan_gap_in_db_and_alerts_after_commit(monkeypatch):
         {"id": 1, "priority": "KRITIEK", "title": "Gat 1", "status": "Open", "scan_queries": ["q1"]},
         {"id": 10},  # DRIVE inserted
         {"id": 11},  # GDELT inserted
+        {"status": "In Onderzoek"},  # UPDATE ... RETURNING status
     ]
     fake_conn = MagicMock()
     fake_conn.cursor.return_value = fake_cur
@@ -765,6 +766,7 @@ def test_action_engine_endpoints(monkeypatch):
     fake_cur3.fetchone.side_effect = [
         {"id": 1, "title": "Hit", "url": "https://x.test", "snippet": "<<Hit>> text"},
         {"id": 99, "title": "Hit", "sha256_hash": "abc"},
+        {"id": 1},  # UPDATE gap_findings RETURNING id
     ]
     fake_conn3 = MagicMock()
     fake_conn3.cursor.return_value = fake_cur3
@@ -1504,9 +1506,10 @@ def test_cron_news_regional_aviation_opensky_fallback_and_ensure_schema(monkeypa
     monkeypatch.setattr(
         actions,
         "fetch_regional_feeds",
-        lambda cl, force_refresh=True: [
+        lambda cl, force=False: [
             {"source_name": "CitiNews", "title": "Tema Port NACOC cocaine seizure update", "url": "https://citinewsroom.com/1"},
             {"source_name": "CitiNews", "title": "Local football league match", "url": "https://citinewsroom.com/2"},
+            {"source_name": "NOS", "title": "Systematisch onderzoek in Nederland", "url": "https://nos.nl/3"},
         ],
     )
     recorded_events = []
@@ -1518,6 +1521,8 @@ def test_cron_news_regional_aviation_opensky_fallback_and_ensure_schema(monkeypa
     monkeypatch.setattr(main, "get_conn", lambda: conn_news)
     assert main.cron_fetch_news() is True
     assert any(p and p[0] == "REGIONAL:CitiNews" for p in recorded_events)
+    assert not any(p and "football" in str(p[2]).lower() for p in recorded_events)
+    assert not any(p and "systematisch" in str(p[2]).lower() for p in recorded_events)
 
     # 2. cron_fetch_aviation falls back to OpenSky if all 5 adsb.lol hubs fail
     recorded_layers = []
@@ -1557,7 +1562,7 @@ def test_cron_news_regional_aviation_opensky_fallback_and_ensure_schema(monkeypa
 def test_gap_scan_status_transitions_and_promote_advances_gap(monkeypatch):
     import actions
 
-    def _run_scan(gap_status, drive_hits, new_row_ret):
+    def _run_scan(gap_status, drive_hits, new_row_ret, has_active_ret=True, returning_status=None):
         executed = []
         cur = MagicMock()
 
@@ -1565,7 +1570,14 @@ def test_gap_scan_status_transitions_and_promote_advances_gap(monkeypatch):
             executed.append((str(sql), params))
 
         cur.execute.side_effect = fake_exec
-        cur.fetchone.side_effect = [{"id": 5, "priority": "KRITIEK", "title": "Gat 5", "status": gap_status, "scan_queries": ["q1"]}] + [new_row_ret] * len(drive_hits)
+        side_effects = [{"id": 5, "priority": "KRITIEK", "title": "Gat 5", "status": gap_status, "scan_queries": ["q1"]}]
+        side_effects.extend([new_row_ret] * len(drive_hits))
+        if gap_status == "Open" and new_row_ret is None and len(drive_hits) > 0:
+            side_effects.append({"has_active": has_active_ret})
+        side_effects.append({"status": returning_status if returning_status is not None else (
+            "In Onderzoek" if (gap_status == "Open" and ((new_row_ret is not None and len(drive_hits) > 0) or (has_active_ret and len(drive_hits) > 0))) else gap_status
+        )})
+        cur.fetchone.side_effect = side_effects
         conn = MagicMock()
         conn.cursor.return_value = cur
 
@@ -1577,16 +1589,36 @@ def test_gap_scan_status_transitions_and_promote_advances_gap(monkeypatch):
         res = actions.scan_gap_in_db(lambda: conn, 5, main.classify, notify_telegram=False)
         return res, "\n".join(s for s, _ in executed)
 
-    # 1. Open gap with existing duplicate hits (new_findings == 0, len(filtered_candidates) > 0) -> In Onderzoek
+    # 1. Open gap with existing active duplicate hits (new_findings == 0, has_active == True) -> In Onderzoek
     res_dup, sql_dup = _run_scan(
         "Open",
         [{"source_type": "DRIVE", "title": "Existing Hit", "snippet": "sn", "url": None, "doc_id": 9}],
         None,
+        has_active_ret=True,
     )
     assert res_dup["new_findings"] == 0
     assert res_dup["status"] == "In Onderzoek"
     assert res_dup["status_changed"] is True
     assert "CASE WHEN status = 'Open' THEN 'In Onderzoek' ELSE status END" in sql_dup
+
+    # 1b. Open gap where existing candidate is GENEGEERD (has_active == False) -> stays Open
+    res_ignored, _ = _run_scan(
+        "Open",
+        [{"source_type": "DRIVE", "title": "Ignored Hit", "snippet": "sn", "url": None, "doc_id": 9}],
+        None,
+        has_active_ret=False,
+    )
+    assert res_ignored["status"] == "Open"
+    assert res_ignored["status_changed"] is False
+
+    # 1c. Concurrent analyst closes gap during scan -> DB RETURNING status='Gesloten' overrides stale prev
+    res_concurrent, _ = _run_scan(
+        "Open",
+        [{"source_type": "DRIVE", "title": "Hit", "snippet": "sn", "url": None, "doc_id": 9}],
+        {"id": 51},
+        returning_status="Gesloten",
+    )
+    assert res_concurrent["status"] == "Gesloten"
 
     # 2. Open gap with 0 hits -> remains Open (status_changed=False)
     res_empty, _ = _run_scan("Open", [], None)
@@ -1603,13 +1635,14 @@ def test_gap_scan_status_transitions_and_promote_advances_gap(monkeypatch):
         assert res_keep["status"] == keep_status
         assert res_keep["status_changed"] is False
 
-    # 4. POST /api/findings/{id}/promote advances parent gap ('Open'->'In Onderzoek', 'In Onderzoek'->'Gedeeltelijk')
+    # 4. POST /api/findings/{id}/promote advances parent gap once, never double-advances if already GEVERIFIEERD
     promo_sql = []
     cur_p = MagicMock()
     cur_p.execute.side_effect = lambda sql, params=None: promo_sql.append((str(sql), params))
     cur_p.fetchone.side_effect = [
         {"id": 12, "gap_id": 5, "title": "Tref", "url": "https://x.test", "snippet": "sn"},
         {"id": 77, "title": "Tref", "sha256_hash": "abc"},
+        {"id": 12},
     ]
     conn_p = MagicMock()
     conn_p.cursor.return_value = cur_p
@@ -1623,5 +1656,88 @@ def test_gap_scan_status_transitions_and_promote_advances_gap(monkeypatch):
     assert "WHEN status = 'Open' THEN 'In Onderzoek'" in joined_p
     assert "WHEN status = 'In Onderzoek' THEN 'Gedeeltelijk'" in joined_p
     assert any(p == (5,) and "UPDATE intelligence_gaps" in s for s, p in promo_sql)
+
+    # Re-promoting already-GEVERIFIEERD finding -> UPDATE gap_findings RETURNING id gives None -> NO intelligence_gaps UPDATE
+    promo_sql2 = []
+    cur_p2 = MagicMock()
+    cur_p2.execute.side_effect = lambda sql, params=None: promo_sql2.append((str(sql), params))
+    cur_p2.fetchone.side_effect = [
+        {"id": 12, "gap_id": 5, "title": "Tref", "url": "https://x.test", "snippet": "sn"},
+        {"id": 77, "title": "Tref", "sha256_hash": "abc"},
+        None,
+    ]
+    conn_p2 = MagicMock()
+    conn_p2.cursor.return_value = cur_p2
+    monkeypatch.setattr(main, "get_conn", lambda: conn_p2)
+    assert client.post("/api/findings/12/promote", json={"admiralty": "B2"}).status_code == 200
+    assert not any("UPDATE intelligence_gaps" in s for s, _ in promo_sql2)
+
+
+def test_keyword_dedup_and_single_file_drive_phase_isolation(monkeypatch, tmp_path):
+    import actions
+    import drive_sync
+    import httpx
+
+    # 1. Deduplicated _KEYWORD_PATTERNS: "cocaïne" / "cocaine" counts once (25), not twice (50)
+    assert actions.count_target_keyword_hits("Politie vindt cocaïne in Rotterdam") == 1
+    assert actions.score_finding_relevance("Agnes Bio", ["Agnes Bio"], "Politie vindt cocaïne in Rotterdam", "") == 25
+
+    monkeypatch.setattr(
+        actions,
+        "fetch_regional_feeds",
+        lambda cl, force=False: [
+            {"source_name": "NOS", "title": "Politie onderschept cocaïne in Rotterdam", "published": "", "url": "https://nos.nl/1"},
+        ],
+    )
+    with httpx.Client() as cl:
+        assert actions.search_regional_feeds_for_query(cl, "Agnes Bio") == []
+
+    # 2. Single-file incremental Drive sync (len(to_fetch) == 1) prefetches BEFORE opening Phase 3 DB connection
+    sa_file = tmp_path / "sa.json"
+    sa_file.write_text("{}", encoding="utf-8")
+    timeline = []
+
+    cur1 = MagicMock()
+    cur1.fetchall.return_value = []
+    conn1 = MagicMock()
+    conn1.cursor.return_value = cur1
+    conn1.close.side_effect = lambda: timeline.append("p1_close")
+
+    cur3 = MagicMock()
+    cur3.fetchall.return_value = []
+    cur3.fetchone.return_value = {"total": 1}
+    conn3 = MagicMock()
+    conn3.cursor.return_value = cur3
+
+    def fake_get_conn():
+        if "p1_close" not in timeline:
+            return conn1
+        timeline.append("p3_open")
+        return conn3
+
+    monkeypatch.setattr(drive_sync, "get_access_token", lambda p: "tok")
+    monkeypatch.setattr(
+        drive_sync,
+        "list_drive_files_recursive",
+        lambda c, h, fid: ([{"id": "single1", "name": "Single.pdf", "mimeType": "application/pdf", "size": "10", "modifiedTime": "2026-01-01T00:00:00Z"}], False),
+    )
+
+    def fake_fetch(c, h, m):
+        timeline.append("phase2_fetch")
+        return ("Inhoud single pdf", 1)
+
+    monkeypatch.setattr(drive_sync, "fetch_file_text", fake_fetch)
+    phases = []
+    res = drive_sync.sync_drive_to_db(
+        fake_get_conn,
+        "fld",
+        str(sa_file),
+        http_client=None,
+        progress_cb=lambda info: phases.append(info["phase"]),
+    )
+    assert res["synced"] == 1
+    assert timeline == ["p1_close", "phase2_fetch", "p3_open"]
+    assert "downloading" in phases
+
 
 

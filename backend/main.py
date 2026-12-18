@@ -299,8 +299,7 @@ def cron_fetch_news() -> bool:
                     feed_errors += 1
             try:
                 for ent in reg_fut.result() or []:
-                    low = ent["title"].lower()
-                    if any(kw in low for kw in actions.TARGET_KEYWORDS):
+                    if actions.count_target_keyword_hits(ent["title"]) > 0:
                         fetched_entries.append((f"REGIONAL:{ent['source_name']}", ent["title"], ent["url"]))
             except Exception:
                 pass
@@ -824,7 +823,7 @@ def manual_check(jobs: str | None = None):
                 remaining = [n for n in selected_names if n not in results_by_name]
                 _update_progress(
                     RUN_CHECK_PROGRESS,
-                    running=(done_count < total_steps),
+                    running=True,
                     step=done_count,
                     total_steps=total_steps,
                     percent=int((done_count / max(1, total_steps)) * 100),
@@ -1609,8 +1608,12 @@ def promote_finding_to_vault(finding_id: int, req: FindingPromoteRequest | None 
                 (ext_id, finding["title"], body.item_type, clean_url, body.admiralty, desc, sha, now_iso),
             )
             vault_row = cur.fetchone()
-            cur.execute("UPDATE gap_findings SET status = 'GEVERIFIEERD' WHERE id = %s", (finding_id,))
-            if finding.get("gap_id") is not None:
+            cur.execute(
+                "UPDATE gap_findings SET status = 'GEVERIFIEERD' WHERE id = %s AND status <> 'GEVERIFIEERD' RETURNING id",
+                (finding_id,),
+            )
+            finding_transitioned = cur.fetchone() is not None
+            if finding_transitioned and finding.get("gap_id") is not None:
                 cur.execute(
                     """UPDATE intelligence_gaps
                           SET status = CASE

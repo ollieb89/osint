@@ -369,29 +369,48 @@ def sync_drive_to_db(
 
         prefetched_ok: dict[str, tuple[str, int]] = {}
         prefetched_err: dict[str, Exception] = {}
-        if own_client and len(to_fetch) > 1:
-            skipped_cnt = file_total - len(to_fetch)
+        if to_fetch:
             done_fetch = 0
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                futs = {
-                    pool.submit(fetch_file_text, client, headers, m): (fid, name)
-                    for fid, name, m in to_fetch
-                }
-                for fut in as_completed(futs):
-                    fid, fname = futs[fut]
+            fetch_total = len(to_fetch)
+            if own_client and fetch_total > 1:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    futs = {
+                        pool.submit(fetch_file_text, client, headers, m): (fid, name)
+                        for fid, name, m in to_fetch
+                    }
+                    for fut in as_completed(futs):
+                        fid, fname = futs[fut]
+                        done_fetch += 1
+                        try:
+                            prefetched_ok[fid] = fut.result()
+                        except Exception as exc:
+                            prefetched_err[fid] = exc
+                        _emit_progress(
+                            progress_cb,
+                            phase="downloading",
+                            processed=done_fetch,
+                            total=fetch_total,
+                            current_file=fname,
+                            synced=0,
+                            unchanged=file_total - fetch_total,
+                            removed=0,
+                            errors=len(prefetched_err),
+                        )
+            else:
+                for fid, fname, m in to_fetch:
                     done_fetch += 1
                     try:
-                        prefetched_ok[fid] = fut.result()
+                        prefetched_ok[fid] = fetch_file_text(client, headers, m)
                     except Exception as exc:
                         prefetched_err[fid] = exc
                     _emit_progress(
                         progress_cb,
-                        phase="syncing",
-                        processed=min(file_total, skipped_cnt + done_fetch),
-                        total=file_total,
+                        phase="downloading",
+                        processed=done_fetch,
+                        total=fetch_total,
                         current_file=fname,
-                        synced=synced,
-                        unchanged=skipped_cnt,
+                        synced=0,
+                        unchanged=file_total - fetch_total,
                         removed=0,
                         errors=len(prefetched_err),
                     )
@@ -434,10 +453,7 @@ def sync_drive_to_db(
                     try:
                         if fid in prefetched_err:
                             raise prefetched_err[fid]
-                        if fid in prefetched_ok:
-                            full_text, page_count = prefetched_ok[fid]
-                        else:
-                            full_text, page_count = fetch_file_text(client, headers, meta)
+                        full_text, page_count = prefetched_ok[fid]
                     except Exception as exc:
                         logger.warning("Drive file sync failed for %s: %s", name, exc)
                         errors.append(f"{name}: {type(exc).__name__}")
