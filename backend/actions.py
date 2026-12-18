@@ -640,7 +640,7 @@ def scan_gap_in_db(
         cur = conn.cursor()
         try:
             cur.execute(
-                "SELECT id, priority, title, scan_queries FROM intelligence_gaps WHERE id = %s",
+                "SELECT id, priority, title, status, scan_queries FROM intelligence_gaps WHERE id = %s",
                 (gap_id,),
             )
             gap = cur.fetchone()
@@ -755,10 +755,25 @@ def scan_gap_in_db(
                             f"[GAT #{gap_id} • {severity}] {item['source_type']}: {item['title']}{link_line}"
                         )
 
-            cur.execute(
-                "UPDATE intelligence_gaps SET last_scanned_at = NOW() WHERE id = %s",
-                (gap_id,),
-            )
+            prev_status = str(gap.get("status") or "Open")
+            has_evidence = (new_findings > 0) or (len(filtered_candidates) > 0)
+            should_advance = prev_status == "Open" and has_evidence
+            if should_advance:
+                cur.execute(
+                    """UPDATE intelligence_gaps
+                          SET last_scanned_at = NOW(),
+                              updated_at = NOW(),
+                              status = CASE WHEN status = 'Open' THEN 'In Onderzoek' ELSE status END
+                        WHERE id = %s""",
+                    (gap_id,),
+                )
+                new_status = "In Onderzoek"
+            else:
+                cur.execute(
+                    "UPDATE intelligence_gaps SET last_scanned_at = NOW(), updated_at = NOW() WHERE id = %s",
+                    (gap_id,),
+                )
+                new_status = prev_status
             conn.commit()
         except Exception:
             conn.rollback()
@@ -781,6 +796,8 @@ def scan_gap_in_db(
         "drive_hits": drive_hits,
         "live_hits": live_hits,
         "alerts_sent": alerts_sent,
+        "status": new_status,
+        "status_changed": new_status != prev_status,
     }
 
 

@@ -752,6 +752,9 @@
             <p class="text-xs text-slate-400 mt-0.5">Opgeslagen in PostgreSQL (gesynchroniseerd op alle apparaten). Scan direct door jouw 49 Drive-documenten + GDELT + Google News RSS.</p>
           </div>
           <div class="flex flex-wrap items-center gap-3">
+            <button id="btn-scan-critical-gaps" onclick="scanOpenGaps({ priority: 'KRITIEK' })" class="px-3 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-200 text-xs font-bold transition">
+              Scan kritieke gaten
+            </button>
             <button id="btn-scan-all-gaps" onclick="scanAllOpenGaps()" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition shadow-lg shadow-cyan-950/50">
               Scan alle open gaten
             </button>
@@ -3076,8 +3079,12 @@
           appState.gaps = data.gaps;
           saveState();
           const container = document.getElementById('gaps-list-container');
-          const hasFocus = container && document.activeElement && container.contains(document.activeElement);
-          if (opts.skipContainerIfFocused && hasFocus) {
+          const activeEl = document.activeElement;
+          const isTypingInGap = Boolean(
+            container && activeEl && container.contains(activeEl) &&
+            (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')
+          );
+          if (opts.skipContainerIfFocused && isTypingInGap) {
             renderGapsProgress();
           } else {
             renderGaps();
@@ -3230,8 +3237,9 @@
         if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
         ProgressTracker.update(1, `Treffers verwerkt (${body.drive_hits} Drive, ${body.live_hits} live), vernieuwen...`);
         await Promise.all([loadGapsFromServer(), loadStateFromServer()]);
-        ProgressTracker.finish(`Gat #${id} gescand: ${body.new_findings} nieuwe treffers.`, false, `${body.drive_hits} Drive • ${body.live_hits} live`);
-        showToast(`Gat #${id}: ${body.new_findings} nieuwe treffers (${body.drive_hits} Drive, ${body.live_hits} live).`, body.new_findings > 0 ? 'success' : 'info');
+        const statusNote = body.status_changed ? ` • Status → ${body.status}` : '';
+        ProgressTracker.finish(`Gat #${id} gescand: ${body.new_findings} nieuwe treffers${statusNote}.`, false, `${body.drive_hits} Drive • ${body.live_hits} live`);
+        showToast(`Gat #${id}: ${body.new_findings} nieuwe treffers (${body.drive_hits} Drive, ${body.live_hits} live)${statusNote}.`, (body.new_findings > 0 || body.status_changed) ? 'success' : 'info');
       } catch (err) {
         ProgressTracker.finish(`Scan gat #${id} mislukt: ${err.message}`, true);
         showToast(`Scan gat #${id} mislukt: ${err.message}`, 'error');
@@ -3241,31 +3249,35 @@
       }
     }
 
-    async function scanAllOpenGaps() {
+    async function scanOpenGaps(opts = {}) {
       if (activeHeavyScan) {
         showToast(`Er loopt al een scan (${activeHeavyScan}). Wacht tot deze klaar is.`, 'warn');
         return;
       }
-      const openGaps = (appState.gaps || []).filter(g => g.status !== 'Gesloten');
-      if (openGaps.length === 0) {
-        showToast('Alle 10 gaten zijn gesloten.', 'info');
+      const priorityFilter = opts && opts.priority ? String(opts.priority).toUpperCase() : '';
+      const targetGaps = (appState.gaps || []).filter(g => g.status !== 'Gesloten' && (!priorityFilter || String(g.priority || '').toUpperCase() === priorityFilter));
+      const label = priorityFilter === 'KRITIEK' ? 'Kritieke open gaten' : 'Alle open gaten';
+      const btnId = priorityFilter === 'KRITIEK' ? 'btn-scan-critical-gaps' : 'btn-scan-all-gaps';
+      if (targetGaps.length === 0) {
+        showToast(priorityFilter ? `Geen open ${priorityFilter}-gaten om te scannen.` : 'Alle 10 gaten zijn gesloten.', 'info');
         return;
       }
-      activeHeavyScan = 'Alle open gaten';
-      setButtonBusy('btn-scan-all-gaps', true, 'Scannen...');
-      ProgressTracker.start('Alle open inlichtingengaten scannen', openGaps.length, `Start scan (${openGaps.length} open gaten)...`, { cancellable: true });
+      activeHeavyScan = label;
+      setButtonBusy(btnId, true, 'Scannen...');
+      ProgressTracker.start(`${label} scannen`, targetGaps.length, `Start scan (${targetGaps.length} gaten)...`, { cancellable: true });
 
       let totalNew = 0;
       let totalDrive = 0;
       let totalLive = 0;
       let totalAlerts = 0;
+      let statusChangedCount = 0;
       let scannedCount = 0;
       let errorCount = 0;
 
       try {
-        for (let i = 0; i < openGaps.length; i++) {
+        for (let i = 0; i < targetGaps.length; i++) {
           if (ProgressTracker.isCancelled()) break;
-          const g = openGaps[i];
+          const g = targetGaps[i];
           ProgressTracker.update(i, `Gat #${g.id}: ${String(g.title || '').slice(0, 60)}...`, `${totalNew} nieuw`);
           setButtonBusy(`btn-scan-gap-${g.id}`, true, 'Bezig...');
           let stepOk = false;
@@ -3285,24 +3297,30 @@
             totalDrive += Number(body.drive_hits || 0);
             totalLive += Number(body.live_hits || 0);
             totalAlerts += Number(body.alerts_sent || 0);
+            if (body.status_changed) statusChangedCount++;
           } catch (e) {
             errorCount++;
             logConsole(`Scan fout voor Gat #${g.id}: ${e.message}`, 'WARN');
           } finally {
             setButtonBusy(`btn-scan-gap-${g.id}`, false);
           }
-          ProgressTracker.update(i + 1, `Gat #${g.id} afgerond (${scannedCount}/${openGaps.length})`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
+          ProgressTracker.update(i + 1, `Gat #${g.id} afgerond (${scannedCount}/${targetGaps.length})`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
           if (stepOk) await loadGapsFromServer({ skipContainerIfFocused: true });
         }
-        await Promise.all([scannedCount === 0 ? loadGapsFromServer() : Promise.resolve(), loadStateFromServer()]);
+        await Promise.all([loadGapsFromServer({ skipContainerIfFocused: true }), loadStateFromServer()]);
         const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
         const errNote = errorCount ? ` • ${errorCount} fout(en)` : '';
-        ProgressTracker.finish(`Scan klaar${stoppedNote}: ${scannedCount}/${openGaps.length} gaten, ${totalNew} nieuwe treffers${errNote}.`, errorCount > 0 && scannedCount === 0, `${totalDrive} Drive • ${totalLive} live`);
-        showToast(`Scan klaar${stoppedNote}: ${scannedCount} gaten, ${totalNew} nieuwe treffers (${totalAlerts} Telegram-alerts).`, errorCount ? 'warn' : 'success');
+        const statusNote = statusChangedCount ? ` • ${statusChangedCount} status bijgewerkt` : '';
+        ProgressTracker.finish(`Scan klaar${stoppedNote}: ${scannedCount}/${targetGaps.length} gaten, ${totalNew} nieuwe treffers${statusNote}${errNote}.`, errorCount > 0 && scannedCount === 0, `${totalDrive} Drive • ${totalLive} live`);
+        showToast(`Scan klaar${stoppedNote}: ${scannedCount} gaten, ${totalNew} nieuwe treffers${statusNote} (${totalAlerts} Telegram-alerts).`, errorCount ? 'warn' : 'success');
       } finally {
-        setButtonBusy('btn-scan-all-gaps', false);
+        setButtonBusy(btnId, false);
         activeHeavyScan = null;
       }
+    }
+
+    function scanAllOpenGaps() {
+      return scanOpenGaps();
     }
 
     function _renderScopedFindingsCard(containerId, heading, subtitle, gapIds, extraBannerHtml = '') {
@@ -3583,8 +3601,11 @@
 
     function renderGapsProgress() {
       const closed = appState.gaps.filter(g => g.status === 'Gesloten').length;
+      const partialCnt = appState.gaps.filter(g => g.status === 'Gedeeltelijk').length;
+      const researchCnt = appState.gaps.filter(g => g.status === 'In Onderzoek').length;
+      const openCnt = appState.gaps.filter(g => g.status === 'Open').length;
       const total = appState.gaps.length;
-      const pct = total ? Math.round((closed / total) * 100) : 0;
+      const pct = total ? Math.round(((closed + partialCnt * 0.5 + researchCnt * 0.25) / total) * 100) : 0;
       const scannedCount = appState.gaps.filter(g => Boolean(g.last_scanned_at)).length;
       const totalFindings = appState.gaps.reduce((acc, g) => acc + (Array.isArray(g.findings) ? g.findings.length : 0), 0);
       const totalNew = appState.gaps.reduce((acc, g) => acc + Number(g.new_count || 0), 0);
@@ -3594,10 +3615,10 @@
       });
       const scanTimeStr = newestScan ? formatShortUtcTime(newestScan) : 'nog nooit';
 
-      document.getElementById('gaps-progress-text').textContent = `${closed} / ${total} Gesloten (${pct}%)`;
+      document.getElementById('gaps-progress-text').textContent = `${closed}/${total} Gesloten • ${researchCnt + partialCnt} In onderzoek • ${openCnt} Open (${pct}%)`;
       document.getElementById('gaps-progress-bar').style.width = `${pct}%`;
       document.getElementById('nav-gaps-badge').textContent = total - closed;
-      document.getElementById('kpi-gaps-count').textContent = `${total - closed} Gaten`;
+      document.getElementById('kpi-gaps-count').textContent = `${openCnt} Open / ${total - closed} Actief`;
       const scanSummaryEl = document.getElementById('gaps-scan-summary');
       if (scanSummaryEl) {
         scanSummaryEl.textContent = `${scannedCount}/${total} Gescand • ${totalFindings} treffers (${totalNew} NIEUW) • Laatste: ${scanTimeStr}`;
@@ -3610,6 +3631,12 @@
         KRITIEK: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
         HOOG: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
         GEMIDDELD: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+      };
+      const statusSelectColors = {
+        'Open': 'border-rose-500/50 text-rose-200',
+        'In Onderzoek': 'border-cyan-500/50 text-cyan-200',
+        'Gedeeltelijk': 'border-amber-500/50 text-amber-200',
+        'Gesloten': 'border-emerald-500/50 text-emerald-200'
       };
       container.innerHTML = appState.gaps.map(g => {
         const queriesStr = Array.isArray(g.scan_queries) ? g.scan_queries.join(', ') : '';
@@ -3634,7 +3661,7 @@
                 <button id="btn-scan-gap-${Number(g.id)}" onclick="scanSingleGap(${Number(g.id)})" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold transition">
                   Scan dit gat
                 </button>
-                <select onchange="updateGapField(${Number(g.id)}, 'status', this.value)" class="bg-obsidian border border-borderSubtle rounded-lg px-2 py-1 text-[11px] font-semibold text-white">
+                <select onchange="updateGapField(${Number(g.id)}, 'status', this.value)" class="bg-obsidian border ${statusSelectColors[g.status] || 'border-borderSubtle text-white'} rounded-lg px-2 py-1 text-[11px] font-semibold">
                   ${['Open', 'In Onderzoek', 'Gedeeltelijk', 'Gesloten'].map(s => `<option value="${s}" ${g.status === s ? 'selected' : ''}>${s}</option>`).join('')}
                 </select>
               </div>

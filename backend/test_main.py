@@ -652,7 +652,7 @@ def test_actions_scan_gap_in_db_and_alerts_after_commit(monkeypatch):
 
     fake_cur = MagicMock()
     fake_cur.fetchone.side_effect = [
-        {"id": 1, "priority": "KRITIEK", "title": "Gat 1", "scan_queries": ["q1"]},
+        {"id": 1, "priority": "KRITIEK", "title": "Gat 1", "status": "Open", "scan_queries": ["q1"]},
         {"id": 10},  # DRIVE inserted
         {"id": 11},  # GDELT inserted
     ]
@@ -667,7 +667,15 @@ def test_actions_scan_gap_in_db_and_alerts_after_commit(monkeypatch):
         send_alert_fn=lambda m: alerts.append(m) or True,
         notify_telegram=True,
     )
-    assert res == {"gap_id": 1, "new_findings": 2, "drive_hits": 1, "live_hits": 1, "alerts_sent": 1}
+    assert res == {
+        "gap_id": 1,
+        "new_findings": 2,
+        "drive_hits": 1,
+        "live_hits": 1,
+        "alerts_sent": 1,
+        "status": "In Onderzoek",
+        "status_changed": True,
+    }
     assert len(alerts) == 1 and "GAT #1" in alerts[0]
     # Phase 1 DB read connection closed BEFORE external HTTP I/O
     assert timeline == [("gdelt_close_count_before_http", 1)]
@@ -1044,7 +1052,9 @@ def test_frontend_has_all_page_scan_buttons_and_progress_tracker():
         "btn-overview-scan",
         "btn-test-connections",
         "btn-scan-tema",
+        "btn-scan-critical-gaps",
         "btn-scan-all-gaps",
+        "scanOpenGaps",
         "btn-scan-maritime",
         "btn-vault-scan",
         "btn-logbook-scan",
@@ -1542,4 +1552,76 @@ def test_cron_news_regional_aviation_opensky_fallback_and_ensure_schema(monkeypa
     assert "osint_events_cat_created_idx" in joined
     assert "check_runs_ran_at_idx" in joined
     assert "gap_findings_found_at_idx" in joined
+
+
+def test_gap_scan_status_transitions_and_promote_advances_gap(monkeypatch):
+    import actions
+
+    def _run_scan(gap_status, drive_hits, new_row_ret):
+        executed = []
+        cur = MagicMock()
+
+        def fake_exec(sql, params=None):
+            executed.append((str(sql), params))
+
+        cur.execute.side_effect = fake_exec
+        cur.fetchone.side_effect = [{"id": 5, "priority": "KRITIEK", "title": "Gat 5", "status": gap_status, "scan_queries": ["q1"]}] + [new_row_ret] * len(drive_hits)
+        conn = MagicMock()
+        conn.cursor.return_value = cur
+
+        monkeypatch.setattr(actions, "search_drive_for_query", lambda c, q, limit=4: list(drive_hits))
+        monkeypatch.setattr(actions, "fetch_gdelt_for_query", lambda cl, q, limit=4: [])
+        monkeypatch.setattr(actions, "fetch_rss_for_query", lambda cl, q, limit=4: [])
+        monkeypatch.setattr(actions, "search_regional_feeds_for_query", lambda cl, q, limit=4: [])
+
+        res = actions.scan_gap_in_db(lambda: conn, 5, main.classify, notify_telegram=False)
+        return res, "\n".join(s for s, _ in executed)
+
+    # 1. Open gap with existing duplicate hits (new_findings == 0, len(filtered_candidates) > 0) -> In Onderzoek
+    res_dup, sql_dup = _run_scan(
+        "Open",
+        [{"source_type": "DRIVE", "title": "Existing Hit", "snippet": "sn", "url": None, "doc_id": 9}],
+        None,
+    )
+    assert res_dup["new_findings"] == 0
+    assert res_dup["status"] == "In Onderzoek"
+    assert res_dup["status_changed"] is True
+    assert "CASE WHEN status = 'Open' THEN 'In Onderzoek' ELSE status END" in sql_dup
+
+    # 2. Open gap with 0 hits -> remains Open (status_changed=False)
+    res_empty, _ = _run_scan("Open", [], None)
+    assert res_empty["status"] == "Open"
+    assert res_empty["status_changed"] is False
+
+    # 3. Gedeeltelijk or Gesloten gap -> never downgraded (status_changed=False)
+    for keep_status in ("Gedeeltelijk", "Gesloten"):
+        res_keep, _ = _run_scan(
+            keep_status,
+            [{"source_type": "DRIVE", "title": "Hit", "snippet": "sn", "url": None, "doc_id": 9}],
+            {"id": 50},
+        )
+        assert res_keep["status"] == keep_status
+        assert res_keep["status_changed"] is False
+
+    # 4. POST /api/findings/{id}/promote advances parent gap ('Open'->'In Onderzoek', 'In Onderzoek'->'Gedeeltelijk')
+    promo_sql = []
+    cur_p = MagicMock()
+    cur_p.execute.side_effect = lambda sql, params=None: promo_sql.append((str(sql), params))
+    cur_p.fetchone.side_effect = [
+        {"id": 12, "gap_id": 5, "title": "Tref", "url": "https://x.test", "snippet": "sn"},
+        {"id": 77, "title": "Tref", "sha256_hash": "abc"},
+    ]
+    conn_p = MagicMock()
+    conn_p.cursor.return_value = cur_p
+    monkeypatch.setattr(main, "get_conn", lambda: conn_p)
+
+    client = TestClient(main.app)
+    r = client.post("/api/findings/12/promote", json={"admiralty": "B2"})
+    assert r.status_code == 200
+    joined_p = "\n".join(s for s, _ in promo_sql)
+    assert "UPDATE intelligence_gaps" in joined_p
+    assert "WHEN status = 'Open' THEN 'In Onderzoek'" in joined_p
+    assert "WHEN status = 'In Onderzoek' THEN 'Gedeeltelijk'" in joined_p
+    assert any(p == (5,) and "UPDATE intelligence_gaps" in s for s, p in promo_sql)
+
 
