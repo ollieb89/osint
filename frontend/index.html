@@ -2659,21 +2659,29 @@
           logConsole('Server-side /api/run-check niet bereikbaar; browser-proxies worden gestart.', 'WARN');
         }
 
+        pollStopped = true;
+        if (pollId) { clearInterval(pollId); pollId = null; }
+
         if (serverConflict) {
-          for (let w = 0; w < 24; w++) {
+          const jobLabels = { news: 'Nieuws & Regio', gdelt: 'GDELT 2.0', aviation: 'adsb.lol Radar', drive: 'Google Drive' };
+          for (let w = 0; w < 80; w++) {
             await new Promise(r => setTimeout(r, 500));
             try {
               const pRes = await fetchWithTimeout('/api/run-check/progress', {}, 3000);
               if (!pRes.ok) break;
               const p = await pRes.json();
               if (!p.running) break;
+              const label = jobLabels[p.current_job] || p.current_job || 'Server jobs';
+              ProgressTracker.update(
+                baseStep + Math.min(4, Number(p.step || 0)),
+                `Server-check: ${label} (${Number(p.step || 0)}/${Number(p.total_steps || 4)})...`,
+                `${(p.jobs_completed || []).length} klaar`
+              );
             } catch (e) {
               break;
             }
           }
         }
-        pollStopped = true;
-        if (pollId) { clearInterval(pollId); pollId = null; }
 
         let r0 = [], r1 = [], r2 = [], r3 = [], r4 = [];
         if (serverOk) {
@@ -3070,6 +3078,8 @@
       } catch (e) {}
     }
 
+    let pendingGapsRerender = false;
+
     async function loadGapsFromServer(opts = {}) {
       try {
         const res = await fetchWithTimeout('/api/gaps', {}, 6000);
@@ -3080,13 +3090,15 @@
           saveState();
           const container = document.getElementById('gaps-list-container');
           const activeEl = document.activeElement;
-          const isTypingInGap = Boolean(
+          const isEditingGap = Boolean(
             container && activeEl && container.contains(activeEl) &&
-            (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')
+            (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')
           );
-          if (opts.skipContainerIfFocused && isTypingInGap) {
+          if (opts.skipContainerIfFocused && isEditingGap) {
+            pendingGapsRerender = true;
             renderGapsProgress();
           } else {
+            pendingGapsRerender = false;
             renderGaps();
           }
           renderTemaLiveFindings();
@@ -3166,7 +3178,11 @@
         gap[field] = value;
       }
       saveState();
-      renderGapsProgress();
+      if (field === 'status') {
+        renderGaps();
+      } else {
+        renderGapsProgress();
+      }
       const prev = pendingGapSaves[id] || Promise.resolve();
       const savePromise = prev.catch(() => {}).then(async () => {
         try {
@@ -3211,7 +3227,9 @@
           </div>
           <div class="flex items-center gap-1">
             ${f.doc_id ? `<button onclick="openDocumentReader(${Number(f.doc_id)})" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-cyan-300">Lees doc</button>` : (safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-cyan-300">Open ↗</a>` : '')}
-            <button onclick="promoteFinding(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-[10px] text-emerald-300" title="Zet in Bewijskluis">→ Kluis</button>
+            ${f.status === 'GEVERIFIEERD'
+              ? `<span class="px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 text-[10px] text-emerald-400">In Kluis ✓</span>`
+              : `<button onclick="promoteFinding(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-[10px] text-emerald-300" title="Zet in Bewijskluis">→ Kluis</button>`}
             <button onclick="sendFindingTelegram(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-cyan-600/20 hover:bg-cyan-600/30 text-[10px] text-cyan-300" title="Stuur naar Telegram">TG</button>
             <button onclick="ignoreFinding(${Number(f.id)})" class="px-1.5 py-0.5 rounded bg-slate-800 hover:text-rose-400 text-[10px] text-slate-400" title="Negeer">✕</button>
           </div>
@@ -3273,10 +3291,12 @@
       let statusChangedCount = 0;
       let scannedCount = 0;
       let errorCount = 0;
+      let lastStepRefreshed = false;
 
       try {
         for (let i = 0; i < targetGaps.length; i++) {
           if (ProgressTracker.isCancelled()) break;
+          lastStepRefreshed = false;
           const g = targetGaps[i];
           ProgressTracker.update(i, `Gat #${g.id}: ${String(g.title || '').slice(0, 60)}...`, `${totalNew} nieuw`);
           setButtonBusy(`btn-scan-gap-${g.id}`, true, 'Bezig...');
@@ -3305,9 +3325,15 @@
             setButtonBusy(`btn-scan-gap-${g.id}`, false);
           }
           ProgressTracker.update(i + 1, `Gat #${g.id} afgerond (${scannedCount}/${targetGaps.length})`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
-          if (stepOk) await loadGapsFromServer({ skipContainerIfFocused: true });
+          if (stepOk) {
+            await loadGapsFromServer({ skipContainerIfFocused: true });
+            lastStepRefreshed = true;
+          }
         }
-        await Promise.all([loadGapsFromServer({ skipContainerIfFocused: true }), loadStateFromServer()]);
+        await Promise.all([
+          !lastStepRefreshed ? loadGapsFromServer({ skipContainerIfFocused: true }) : Promise.resolve(),
+          loadStateFromServer()
+        ]);
         const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
         const errNote = errorCount ? ` • ${errorCount} fout(en)` : '';
         const statusNote = statusChangedCount ? ` • ${statusChangedCount} status bijgewerkt` : '';
@@ -3615,7 +3641,7 @@
       });
       const scanTimeStr = newestScan ? formatShortUtcTime(newestScan) : 'nog nooit';
 
-      document.getElementById('gaps-progress-text').textContent = `${closed}/${total} Gesloten • ${researchCnt + partialCnt} In onderzoek • ${openCnt} Open (${pct}%)`;
+      document.getElementById('gaps-progress-text').textContent = `${closed}/${total} Gesloten • ${partialCnt ? `${partialCnt} Gedeeltelijk • ` : ''}${researchCnt} In onderzoek • ${openCnt} Open (${pct}%)`;
       document.getElementById('gaps-progress-bar').style.width = `${pct}%`;
       document.getElementById('nav-gaps-badge').textContent = total - closed;
       document.getElementById('kpi-gaps-count').textContent = `${openCnt} Open / ${total - closed} Actief`;
@@ -4527,6 +4553,19 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
       updateClocks();
       setInterval(updateClocks, 1000);
       renderAll();
+      const gapsBox = document.getElementById('gaps-list-container');
+      if (gapsBox) {
+        gapsBox.addEventListener('focusout', () => {
+          setTimeout(() => {
+            const ae = document.activeElement;
+            const stillEditing = Boolean(ae && gapsBox.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT'));
+            if (pendingGapsRerender && !stillEditing) {
+              pendingGapsRerender = false;
+              renderGaps();
+            }
+          }, 50);
+        });
+      }
       loadOperationalStateFromServer();
       loadInitialLiveFeed();
       loadDriveStatus();

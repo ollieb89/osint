@@ -79,9 +79,18 @@ def _normalize_ascii_lower(text: str) -> str:
     return "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
 
 
-_KEYWORD_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(rf"\b{re.escape(_normalize_ascii_lower(kw))}\b") for kw in TARGET_KEYWORDS
+_NORMALIZED_KEYWORDS: tuple[str, ...] = tuple(
+    dict.fromkeys(_normalize_ascii_lower(kw) for kw in TARGET_KEYWORDS)
 )
+_KEYWORD_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(rf"\b{re.escape(kw)}\b") for kw in _NORMALIZED_KEYWORDS
+)
+
+
+def count_target_keyword_hits(text: str) -> int:
+    """Count unique normalized watchlist keyword matches using word boundaries."""
+    hay = _normalize_ascii_lower(text)
+    return sum(1 for pat in _KEYWORD_PATTERNS if pat.search(hay))
 
 
 class _TelegramTokenRedactingFilter(logging.Filter):
@@ -756,24 +765,39 @@ def scan_gap_in_db(
                         )
 
             prev_status = str(gap.get("status") or "Open")
-            has_evidence = (new_findings > 0) or (len(filtered_candidates) > 0)
-            should_advance = prev_status == "Open" and has_evidence
+            has_active = new_findings > 0
+            if prev_status == "Open" and not has_active and len(filtered_candidates) > 0:
+                cur.execute(
+                    "SELECT EXISTS(SELECT 1 FROM gap_findings WHERE gap_id = %s AND status <> 'GENEGEERD') AS has_active",
+                    (gap_id,),
+                )
+                ex_row = cur.fetchone()
+                if isinstance(ex_row, dict):
+                    has_active = bool(ex_row.get("has_active"))
+                elif ex_row is not None:
+                    has_active = bool(ex_row[0])
+
+            should_advance = prev_status == "Open" and has_active
             if should_advance:
                 cur.execute(
                     """UPDATE intelligence_gaps
                           SET last_scanned_at = NOW(),
                               updated_at = NOW(),
                               status = CASE WHEN status = 'Open' THEN 'In Onderzoek' ELSE status END
-                        WHERE id = %s""",
+                        WHERE id = %s
+                    RETURNING status""",
                     (gap_id,),
                 )
-                new_status = "In Onderzoek"
             else:
                 cur.execute(
-                    "UPDATE intelligence_gaps SET last_scanned_at = NOW(), updated_at = NOW() WHERE id = %s",
+                    "UPDATE intelligence_gaps SET last_scanned_at = NOW(), updated_at = NOW() WHERE id = %s RETURNING status",
                     (gap_id,),
                 )
-                new_status = prev_status
+            st_row = cur.fetchone()
+            if isinstance(st_row, dict) and st_row.get("status"):
+                new_status = str(st_row["status"])
+            else:
+                new_status = "In Onderzoek" if should_advance else prev_status
             conn.commit()
         except Exception:
             conn.rollback()
