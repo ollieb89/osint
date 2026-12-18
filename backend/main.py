@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
 import os
 import json
@@ -7,6 +8,7 @@ import httpx
 import feedparser
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from psycopg2.pool import ThreadedConnectionPool
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
@@ -115,8 +117,73 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
 )
 
+_DB_POOL_LOCK = threading.Lock()
+_DB_POOL: ThreadedConnectionPool | None = None
+
+
+class _PooledConnection:
+    """Thin proxy returning a pooled psycopg2 connection cleanly on close()."""
+
+    def __init__(self, pool: ThreadedConnectionPool, raw_conn):
+        self._pool = pool
+        self._raw = raw_conn
+        self._released = False
+
+    def cursor(self, *args, **kwargs):
+        return self._raw.cursor(*args, **kwargs)
+
+    def commit(self):
+        return self._raw.commit()
+
+    def rollback(self):
+        return self._raw.rollback()
+
+    def close(self):
+        if self._released:
+            return
+        self._released = True
+        try:
+            if not getattr(self._raw, "closed", 0):
+                self._raw.rollback()
+        except Exception:
+            pass
+        try:
+            self._pool.putconn(self._raw, close=bool(getattr(self._raw, "closed", 0)))
+        except Exception:
+            pass
+
+    def __getattr__(self, name: str):
+        return getattr(self._raw, name)
+
+
+def _get_pool() -> ThreadedConnectionPool:
+    global _DB_POOL
+    if _DB_POOL is None:
+        with _DB_POOL_LOCK:
+            if _DB_POOL is None:
+                _DB_POOL = ThreadedConnectionPool(
+                    minconn=2,
+                    maxconn=12,
+                    dsn=DATABASE_URL,
+                    cursor_factory=RealDictCursor,
+                )
+    return _DB_POOL
+
+
+def close_db_pool() -> None:
+    global _DB_POOL
+    with _DB_POOL_LOCK:
+        if _DB_POOL is not None:
+            try:
+                _DB_POOL.closeall()
+            except Exception:
+                pass
+            _DB_POOL = None
+
+
 def get_conn():
-    return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
+    pool = _get_pool()
+    return _PooledConnection(pool, pool.getconn())
 
 
 def _record_layer_status(layer: str, status: str, detail: str, count: int = 0) -> None:
@@ -197,20 +264,33 @@ def cron_fetch_news() -> bool:
         "Duazon Liberia",
         "Sierra Leone Bio Adebayor",
     ]
-    fetched_entries: list[tuple[str | None, str | None]] = []
+    fetched_entries: list[tuple[str, str | None, str | None]] = []
     feed_errors = 0
-    for q in queries:
+
+    def _fetch_rss(q: str) -> list[tuple[str, str | None, str | None]]:
         rss_url = f"https://news.google.com/rss/search?q={q.replace(' ', '+')}&hl=nl&gl=NL&ceid=NL:nl"
-        try:
-            resp = httpx.get(rss_url, timeout=10, follow_redirects=True)
-            if resp.status_code != 200:
-                feed_errors += 1
-                continue
-            feed = feedparser.parse(resp.text)
-            for entry in list(feed.entries[:5]):
-                fetched_entries.append((getattr(entry, "title", None), getattr(entry, "link", None)))
-        except Exception:
-            feed_errors += 1
+        resp = httpx.get(rss_url, timeout=8, follow_redirects=True)
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        feed = feedparser.parse(resp.text)
+        return [("RSS", getattr(entry, "title", None), getattr(entry, "link", None)) for entry in list(feed.entries[:5])]
+
+    with httpx.Client(follow_redirects=True, timeout=8) as client:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(_fetch_rss, q) for q in queries]
+            reg_fut = pool.submit(actions.fetch_regional_feeds, client, True)
+            for fut in as_completed(futs):
+                try:
+                    fetched_entries.extend(fut.result())
+                except Exception:
+                    feed_errors += 1
+            try:
+                for ent in reg_fut.result() or []:
+                    low = ent["title"].lower()
+                    if any(kw in low for kw in actions.TARGET_KEYWORDS):
+                        fetched_entries.append((f"REGIONAL:{ent['source_name']}", ent["title"], ent["url"]))
+            except Exception:
+                pass
 
     total_fetched = len(fetched_entries)
     if total_fetched == 0 and feed_errors == len(queries):
@@ -224,20 +304,20 @@ def cron_fetch_news() -> bool:
         try:
             cur = conn.cursor()
             try:
-                for title, link in fetched_entries:
-                    if insert_event(cur, "RSS", title, link, alerts):
+                for src, title, link in fetched_entries:
+                    if insert_event(cur, src, title, link, alerts):
                         new_hits += 1
                 if not getattr(_CHECK_CTX, "in_manual_check", False):
                     cur.execute(
                         "INSERT INTO check_runs (trigger_type, stoplicht_status, summary) VALUES (%s, %s, %s)",
-                        ("CRON", "GROEN", f"RSS-ronde voltooid: {new_hits} nieuwe berichten."),
+                        ("CRON", "GROEN", f"RSS + Regionale ronde voltooid: {new_hits} nieuwe berichten."),
                     )
                 conn.commit()
             finally:
                 cur.close()
         finally:
             conn.close()
-        _record_layer_status("rss", "OK", f"{total_fetched} opgehaald, {new_hits} nieuw", total_fetched)
+        _record_layer_status("rss", "OK", f"{total_fetched} opgehaald (NL+WA), {new_hits} nieuw", total_fetched)
         for a in alerts:
             send_alert(a)
         return True
@@ -281,10 +361,77 @@ def cron_fetch_gdelt() -> bool:
         _record_layer_status("gdelt", "WARN", f"GDELT fout ({type(exc).__name__})", 0)
         return False
 
+WEST_AFRICA_HUBS: tuple[tuple[str, float, float], ...] = (
+    ("FNA", 8.616, -13.195),
+    ("ROB", 6.234, -10.362),
+    ("OXB", 11.894, -15.653),
+    ("ACC", 5.605, -0.166),
+    ("DSS", 14.670, -17.073),
+)
+
+
 def cron_fetch_aviation() -> bool:
+    def _query_hub(hub_code: str, lat: float, lon: float) -> list[dict]:
+        resp = httpx.get(f"https://api.adsb.lol/v2/point/{lat}/{lon}/200", timeout=6)
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        ac = resp.json().get("ac") or []
+        return [{**item, "_hub": hub_code} for item in ac if isinstance(item, dict)]
+
+    dedup: dict[str, dict] = {}
+    hub_ok = 0
+    with ThreadPoolExecutor(max_workers=len(WEST_AFRICA_HUBS)) as pool:
+        futs = [pool.submit(_query_hub, code, lat, lon) for code, lat, lon in WEST_AFRICA_HUBS]
+        for fut in as_completed(futs):
+            try:
+                rows = fut.result()
+                hub_ok += 1
+                for item in rows:
+                    key = str(item.get("hex") or item.get("r") or item.get("flight") or len(dedup)).strip().lower()
+                    if key and key not in dedup:
+                        dedup[key] = item
+            except Exception:
+                pass
+
+    if hub_ok > 0:
+        flagged = []
+        samples = []
+        for item in dedup.values():
+            reg = str(item.get("r") or "").strip().upper()
+            callsign = str(item.get("flight") or "").strip()
+            hub = str(item.get("_hub") or "")
+            if reg.startswith(("7Q-", "ZS-")):
+                flagged.append(f"{reg} ({hub})")
+            if len(samples) < 5:
+                label = callsign or reg or str(item.get("hex") or "")
+                if label:
+                    samples.append(f"{label}@{hub}")
+        sev = "ORANJE" if flagged else "GROEN"
+        total_ac = len(dedup)
+        summary = f"adsb.lol 5-hubs: {total_ac} toestellen" + (f" [ALERT {', '.join(flagged)}]" if flagged else "")
+        conn = get_conn()
+        try:
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    """INSERT INTO osint_events (source, category, title, raw_payload, severity)
+                       VALUES (%s, %s, %s, %s, %s)""",
+                    ("ADSB.LOL", "AVIATION", summary, json.dumps({"count": total_ac, "hubs_ok": hub_ok, "flagged": flagged, "samples": samples}), sev),
+                )
+                conn.commit()
+            finally:
+                cur.close()
+        finally:
+            conn.close()
+        _record_layer_status("aviation", "OK", f"adsb.lol: {total_ac} toestellen ({hub_ok}/5 hubs)", total_ac)
+        if flagged:
+            send_alert(f"[ORANJE] Luchtvaart WATCHLIST hit ({', '.join(flagged)}) op West-Afrika corridor!")
+        return True
+
+    # Fallback to OpenSky only if all 5 adsb.lol hubs failed
     url = "https://opensky-network.org/api/states/all?lamin=4.5&lomin=-18.0&lamax=15.5&lomax=1.0"
     try:
-        r = httpx.get(url, timeout=15)
+        r = httpx.get(url, timeout=10)
         if r.status_code == 200:
             data = r.json()
             states = data.get("states") or []
@@ -302,12 +449,12 @@ def cron_fetch_aviation() -> bool:
                     cur.close()
             finally:
                 conn.close()
-            _record_layer_status("aviation", "OK", f"{len(states)} toestellen actief", len(states))
+            _record_layer_status("aviation", "OK", f"OpenSky fallback: {len(states)} toestellen", len(states))
             return True
-        _record_layer_status("aviation", "WARN", f"OpenSky HTTP {r.status_code}", 0)
+        _record_layer_status("aviation", "WARN", f"adsb.lol & OpenSky HTTP {r.status_code}", 0)
         return False
     except Exception:
-        _record_layer_status("aviation", "WARN", "OpenSky rate-limit/timeout", 0)
+        _record_layer_status("aviation", "WARN", "adsb.lol & OpenSky rate-limit/timeout", 0)
         return False
 
 def _run_drive_sync_locked(force: bool) -> dict:
@@ -437,6 +584,8 @@ def ensure_schema(max_attempts: int = 10, delay: float = 1.0) -> None:
 
     def step_events_idx(cur):
         cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS osint_events_url_uniq ON osint_events(url) WHERE url IS NOT NULL")
+        cur.execute("CREATE INDEX IF NOT EXISTS osint_events_cat_created_idx ON osint_events(category, created_at DESC)")
+        cur.execute("CREATE INDEX IF NOT EXISTS check_runs_ran_at_idx ON check_runs(ran_at DESC)")
 
     def step_dossier_items(cur):
         cur.execute(
@@ -522,6 +671,7 @@ def ensure_schema(max_attempts: int = 10, delay: float = 1.0) -> None:
             )"""
         )
         cur.execute("CREATE INDEX IF NOT EXISTS gap_findings_gap_idx ON gap_findings(gap_id, status)")
+        cur.execute("CREATE INDEX IF NOT EXISTS gap_findings_found_at_idx ON gap_findings(found_at DESC)")
         cur.execute(
             """CREATE TABLE IF NOT EXISTS evidence_vault (
                 id SERIAL PRIMARY KEY,
@@ -558,6 +708,11 @@ def startup_event():
     ensure_schema()
     if not scheduler.running:
         scheduler.start()
+
+
+@app.on_event("shutdown")
+def shutdown_event():
+    close_db_pool()
 
 @app.get("/api/health")
 def health():
@@ -619,9 +774,19 @@ def manual_check(jobs: str | None = None):
         raise HTTPException(status_code=409, detail="OSINT-check is al bezig.")
 
     total_steps = len(selected_names)
-    jobs_ran = []
-    jobs_failed = []
-    _CHECK_CTX.in_manual_check = True
+    results_by_name: dict[str, bool] = {}
+
+    def _run_job_in_worker(jname: str) -> tuple[str, bool]:
+        _CHECK_CTX.in_manual_check = True
+        try:
+            res = available_jobs[jname]()
+            return jname, (res is not False)
+        except Exception:
+            logger.exception("Manual check job %s failed", jname)
+            return jname, False
+        finally:
+            _CHECK_CTX.in_manual_check = False
+
     try:
         _update_progress(
             RUN_CHECK_PROGRESS,
@@ -629,37 +794,30 @@ def manual_check(jobs: str | None = None):
             step=0,
             total_steps=total_steps,
             percent=0,
-            current_job=selected_names[0] if selected_names else "",
+            current_job=", ".join(selected_names),
             jobs_completed=[],
         )
-        for idx, name in enumerate(selected_names, start=1):
-            _update_progress(
-                RUN_CHECK_PROGRESS,
-                running=True,
-                step=idx - 1,
-                total_steps=total_steps,
-                percent=int(((idx - 1) / max(1, total_steps)) * 100),
-                current_job=name,
-                jobs_completed=list(jobs_ran),
-            )
-            try:
-                res = available_jobs[name]()
-                if res is False:
-                    jobs_failed.append(name)
-                else:
-                    jobs_ran.append(name)
-            except Exception:
-                jobs_failed.append(name)
-                logger.exception("Manual check job %s failed", name)
-            _update_progress(
-                RUN_CHECK_PROGRESS,
-                running=(idx < total_steps),
-                step=idx,
-                total_steps=total_steps,
-                percent=int((idx / max(1, total_steps)) * 100),
-                current_job="" if idx == total_steps else name,
-                jobs_completed=list(jobs_ran),
-            )
+        done_count = 0
+        completed_so_far: list[str] = []
+        with ThreadPoolExecutor(max_workers=min(4, max(1, total_steps))) as pool:
+            futs = [pool.submit(_run_job_in_worker, name) for name in selected_names]
+            for fut in as_completed(futs):
+                jname, ok = fut.result()
+                results_by_name[jname] = ok
+                done_count += 1
+                if ok:
+                    completed_so_far.append(jname)
+                _update_progress(
+                    RUN_CHECK_PROGRESS,
+                    running=(done_count < total_steps),
+                    step=done_count,
+                    total_steps=total_steps,
+                    percent=int((done_count / max(1, total_steps)) * 100),
+                    current_job="" if done_count == total_steps else jname,
+                    jobs_completed=[n for n in selected_names if results_by_name.get(n) is True],
+                )
+        jobs_ran = [n for n in selected_names if results_by_name.get(n) is True]
+        jobs_failed = [n for n in selected_names if results_by_name.get(n) is False]
         if jobs_ran and jobs_ran != ["aviation"]:
             conn = None
             try:
@@ -695,12 +853,11 @@ def manual_check(jobs: str | None = None):
             resp["jobs_failed"] = jobs_failed
         return resp
     finally:
-        _CHECK_CTX.in_manual_check = False
         _update_progress(
             RUN_CHECK_PROGRESS,
             running=False,
             current_job="",
-            jobs_completed=list(jobs_ran),
+            jobs_completed=[n for n in selected_names if results_by_name.get(n) is True],
         )
         RUN_CHECK_LOCK.release()
 

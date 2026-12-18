@@ -293,16 +293,16 @@
               <span class="text-[11px] font-mono font-semibold text-cyan-400">LAAG 3 • GOOGLE NEWS RSS</span>
               <span id="status-l3" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">GEREED</span>
             </div>
-            <p class="text-[11px] text-slate-400 mt-1">XML DOMParser via proxy + Check #2 Cached Baseline fallback.</p>
+            <p class="text-[11px] text-slate-400 mt-1">Google News NL/GH/EN + 6 regionale West-Afrika/NL feeds.</p>
             <div id="meta-l3" class="text-[10px] font-mono text-slate-500 mt-1.5">Transport: —</div>
           </div>
 
           <div class="p-3 rounded-lg bg-surface border border-borderSubtle">
             <div class="flex items-center justify-between">
-              <span class="text-[11px] font-mono font-semibold text-cyan-400">LAAG 4 • OPENSKY ADS-B</span>
+              <span class="text-[11px] font-mono font-semibold text-cyan-400">LAAG 4 • ADS-B RADAR</span>
               <span id="status-l4" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">GEREED</span>
             </div>
-            <p class="text-[11px] text-slate-400 mt-1">West-Afrika corridor (FNA, ROB, OXB, DSS, ACC) + adsb.lol.</p>
+            <p class="text-[11px] text-slate-400 mt-1">adsb.lol 5-hubs (FNA, ROB, OXB, ACC, DSS) + OpenSky fallback.</p>
             <div id="meta-l4" class="text-[10px] font-mono text-slate-500 mt-1.5">Toestellen: —</div>
           </div>
         </div>
@@ -2091,6 +2091,15 @@
       }
     }
 
+    let tab7Loaded = false;
+
+    function ensureTab7Loaded() {
+      if (tab7Loaded) return;
+      tab7Loaded = true;
+      loadDocumentsFromServer();
+      loadDossierFromServer();
+    }
+
     function switchTab(tabId) {
       document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -2098,6 +2107,7 @@
       if (target) target.classList.remove('hidden');
       const btn = document.querySelector(`.tab-btn[data-tab="${tabId}"]`);
       if (btn) btn.classList.add('active');
+      if (tabId === 'tab-dossier') ensureTab7Loaded();
     }
 
     function openModal(id) {
@@ -2580,7 +2590,7 @@
     async function runFullOsintCheck(opts = {}) {
       const nested = Boolean(opts.nested);
       const baseStep = Number(opts.baseStep || 0);
-      const totalSteps = Number(opts.totalSteps || 9);
+      const fastSteps = Number(opts.totalSteps || 6);
 
       if (!nested) {
         if (activeHeavyScan) {
@@ -2588,16 +2598,17 @@
           return false;
         }
         activeHeavyScan = 'Volledige OSINT-Check';
-        ProgressTracker.start('Volledige OSINT-Check (Server + 4 Lagen)', totalSteps, 'Start server-side OSINT jobs (RSS, GDELT, OpenSky, Drive)...');
+        ProgressTracker.start('Volledige OSINT-Check (Server-First)', fastSteps, 'Start parallelle server-side OSINT jobs...');
       }
 
       setButtonBusy('btn-run-check', true, 'Scannen...');
       setButtonBusy('btn-overview-scan', true, 'Scannen...');
-      logConsole('Start volledige server + 4-laags OSINT-check...', 'INFO');
+      logConsole('Start parallelle server-first OSINT-check...', 'INFO');
 
       let pollId = null;
       let pollStopped = false;
       let pollInFlight = false;
+      let serverOk = false;
       try {
         pollId = setInterval(async () => {
           if (pollStopped || pollInFlight) return;
@@ -2608,7 +2619,7 @@
             const p = await pRes.json();
             if (pollStopped) return;
             if (p.running) {
-              const jobLabels = { news: 'Nieuws RSS', gdelt: 'GDELT 2.0', aviation: 'OpenSky Luchtvaart', drive: 'Google Drive' };
+              const jobLabels = { news: 'Nieuws & Regio', gdelt: 'GDELT 2.0', aviation: 'adsb.lol Radar', drive: 'Google Drive' };
               const label = jobLabels[p.current_job] || p.current_job || 'Server jobs';
               ProgressTracker.update(
                 baseStep + Math.min(4, Number(p.step || 0)),
@@ -2620,40 +2631,55 @@
           finally {
             pollInFlight = false;
           }
-        }, 600);
+        }, 500);
 
         try {
           const srvRes = await fetchWithTimeout('/api/run-check', { method: 'POST' }, 60000);
           if (srvRes.ok) {
+            serverOk = true;
             const srvData = await srvRes.json().catch(() => ({}));
             logConsole(`Server-side OSINT-check voltooid (${(srvData.jobs || []).join(', ')}).`, 'OK');
           } else if (srvRes.status === 409) {
-            logConsole('Server-side OSINT-check draait al; browserlagen lopen door.', 'WARN');
+            serverOk = true;
+            logConsole('Server-side OSINT-check draait al; live status wordt opgehaald.', 'WARN');
           }
         } catch (e) {
-          logConsole('Server-side /api/run-check niet bereikbaar; browserlagen lopen door.', 'WARN');
+          logConsole('Server-side /api/run-check niet bereikbaar; browser-proxies worden gestart.', 'WARN');
         } finally {
           pollStopped = true;
           if (pollId) { clearInterval(pollId); pollId = null; }
         }
 
-        await loadStateFromServer();
-        ProgressTracker.update(baseStep + 4, 'Browserlagen 0–4 worden parallel opgehaald...');
+        let r0 = [], r1 = [], r2 = [], r3 = [], r4 = [];
+        if (serverOk) {
+          ProgressTracker.update(baseStep + 4, 'Serverdata en eventuele Gemini Grounding ophalen...');
+          const p0 = fetchLayer0Server().then(res => {
+            ProgressTracker.update(baseStep + 5, `Server DB feed geladen (${res.length} items)...`);
+            return res;
+          });
+          const p1 = appState.geminiApiKey ? fetchLayer1Gemini() : (setLayerStatus(1, 'OVERGESLAGEN', 'skip', 'Geen API-sleutel (zie Instellingen)'), Promise.resolve([]));
+          [r0, r1] = await Promise.all([p0, p1]);
+          await loadStateFromServer({
+            onlyFallback: true,
+            browserOk: { l1: r1.length > 0, l2: false, l3: false, l4: false }
+          });
+        } else {
+          ProgressTracker.update(baseStep + 4, 'Offline fallback: browserlagen 0–4 ophalen...', '', baseStep + 9);
+          let layerDone = 0;
+          const trackLayer = (label, promise) => promise.then(res => {
+            layerDone++;
+            ProgressTracker.update(baseStep + 4 + layerDone, `Laag ${label} opgehaald (${layerDone}/5)...`, '', baseStep + 9);
+            return res;
+          });
 
-        let layerDone = 0;
-        const trackLayer = (label, promise) => promise.then(res => {
-          layerDone++;
-          ProgressTracker.update(baseStep + 4 + layerDone, `Laag ${label} opgehaald (${layerDone}/5)...`);
-          return res;
-        });
-
-        const [r0, r1, r2, r3, r4] = await Promise.all([
-          trackLayer('0 (Server DB)', fetchLayer0Server()),
-          trackLayer('1 (Gemini)', fetchLayer1Gemini()),
-          trackLayer('2 (GDELT)', fetchLayer2Gdelt()),
-          trackLayer('3 (RSS)', fetchLayer3Rss()),
-          trackLayer('4 (OpenSky)', fetchLayer4OpenSky())
-        ]);
+          [r0, r1, r2, r3, r4] = await Promise.all([
+            trackLayer('0 (Server DB)', fetchLayer0Server()),
+            trackLayer('1 (Gemini)', fetchLayer1Gemini()),
+            trackLayer('2 (GDELT)', fetchLayer2Gdelt()),
+            trackLayer('3 (RSS)', fetchLayer3Rss()),
+            trackLayer('4 (OpenSky)', fetchLayer4OpenSky())
+          ]);
+        }
 
         const browserOk = {
           l1: r1.length > 0,
@@ -2681,18 +2707,11 @@
         } else if (r0.length > 0) {
           badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
           badge.textContent = `SERVER LIVE (${r0.length} ITEMS)`;
-          lastLiveItems = [
-            ...r0,
-            ...r4,
-            ...BASELINE_FEED.map(b => ({ title: b.title, source: b.source, url: '', date: '17 dec 2026', snippet: b.summary, layer: 'BASELINE' }))
-          ];
+          lastLiveItems = r0;
         } else {
           badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30';
-          badge.textContent = 'CACHED BASELINE + LAAG 4';
-          lastLiveItems = [
-            ...r4,
-            ...BASELINE_FEED.map(b => ({ title: b.title, source: b.source, url: '', date: '17 dec 2026', snippet: b.summary, layer: 'BASELINE' }))
-          ];
+          badge.textContent = 'CACHED BASELINE';
+          lastLiveItems = BASELINE_FEED.map(b => ({ title: b.title, source: b.source, url: '', date: '17 dec 2026', snippet: b.summary, layer: 'BASELINE' }));
         }
 
         runAutoCorrelator(lastLiveItems);
@@ -2705,8 +2724,8 @@
         ]);
 
         if (!nested) {
-          ProgressTracker.finish(`OSINT-check voltooid: ${lastLiveItems.length} feed-items bijgewerkt.`, false, `${lastLiveItems.length} items`);
-          showToast('Server + 4-laags OSINT-check voltooid.', 'success');
+          ProgressTracker.finish(`OSINT-check voltooid: ${lastLiveItems.length} live items geladen.`, false, `${lastLiveItems.length} items`);
+          showToast('Server + live OSINT-check voltooid.', 'success');
         }
         return true;
       } catch (err) {
@@ -2732,7 +2751,7 @@
       activeHeavyScan = 'Netwerk-Diagnostiek';
       document.getElementById('diagnostics-panel').classList.remove('hidden');
       setButtonBusy('btn-test-connections', true, 'Testen...');
-      ProgressTracker.start('Netwerk-Diagnostiek & Live Verbindingstest', 12, 'Controleer /api/health...');
+      ProgressTracker.start('Netwerk-Diagnostiek & Live Verbindingstest', 9, 'Controleer /api/health...');
       logConsole('Netwerk-diagnostiek gestart...', 'INFO');
       try {
         try {
@@ -2756,7 +2775,7 @@
           logConsole('Google Drive status endpoint: fout.', 'WARN');
         }
         ProgressTracker.update(3, 'Start live server + browserlagen...');
-        await runFullOsintCheck({ nested: true, baseStep: 3, totalSteps: 12 });
+        await runFullOsintCheck({ nested: true, baseStep: 3, totalSteps: 9 });
         ProgressTracker.finish('Netwerk-diagnostiek en alle OSINT-lagen voltooid.', false, `${lastLiveItems.length} items`);
         showToast('Verbindingstest & OSINT-check voltooid.', 'success');
       } catch (err) {
@@ -3157,7 +3176,8 @@
       const srcColors = {
         DRIVE: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
         GDELT: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
-        RSS: 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+        RSS: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        REGIONAL: 'bg-violet-500/15 text-violet-300 border-violet-500/30'
       };
       const safeUrl = typeof f.url === 'string' && /^https?:\/\//i.test(f.url) ? f.url : '';
       return `
@@ -4469,8 +4489,7 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
       loadOperationalStateFromServer();
       loadInitialLiveFeed();
       loadDriveStatus();
-      loadDocumentsFromServer();
-      loadDossierFromServer();
+      setTimeout(ensureTab7Loaded, 1500);
     });
   </script>
 

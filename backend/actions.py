@@ -1,8 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import hashlib
 import json
 import logging
 import re
+import threading
+import time
 from typing import Any
 from urllib.parse import quote_plus
 
@@ -13,6 +16,60 @@ import dossier
 
 logger = logging.getLogger(__name__)
 _BOT_TOKEN_RE = re.compile(r"(/bot)[^/\s]+")
+
+REGIONAL_FEEDS: tuple[tuple[str, str], ...] = (
+    ("NOS", "https://feeds.nos.nl/nosnieuwsbinnenland"),
+    ("Crimesite", "https://www.crimesite.nl/feed/"),
+    ("CitiNewsroom", "https://citinewsroom.com/feed/"),
+    ("LiberianInvestigator", "https://liberianinvestigator.com/feed/"),
+    ("FrontPageAfrica", "https://frontpageafricaonline.com/feed/"),
+    ("SierraLoaded", "https://sierraloaded.sl/feed/"),
+)
+
+TARGET_KEYWORDS: tuple[str, ...] = (
+    "leijdekkers",
+    "bolle jos",
+    "tema",
+    "nacoc",
+    "fresna",
+    "gouderak",
+    "duazon",
+    "howard-taylor",
+    "ivancic",
+    "agnes bio",
+    "maada bio",
+    "adebayor",
+    "cocaine",
+    "cocaïne",
+    "gari",
+    "kwabenya",
+    "raptor",
+    "serval",
+    "helen h",
+    "blue star",
+    "arconian",
+    "tunaryan",
+    "nisa ism",
+    "zentro",
+    "afri-connect",
+    "spriggs payne",
+    "freetown",
+    "bissau",
+    "uitlevering",
+    "extradition",
+    "sanctie",
+    "sanctions",
+)
+
+REGIONAL_CACHE_LOCK = threading.Lock()
+REGIONAL_CACHE: dict[str, Any] = {"ts": 0.0, "entries": []}
+_REGIONAL_TTL = 600.0
+
+GDELT_CACHE_LOCK = threading.Lock()
+GDELT_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_GDELT_TTL = 300.0
+_GDELT_LAST_CALL = 0.0
+_STOPWORDS = {"the", "and", "for", "with", "van", "der", "het", "een", "ltd", "inc", "port", "court"}
 
 
 class _TelegramTokenRedactingFilter(logging.Filter):
@@ -273,26 +330,82 @@ def send_telegram_message(
             client.close()
 
 
+def _extract_alnum_tokens(query: str, min_len: int = 3, max_tokens: int = 8) -> list[str]:
+    """Extract clean ASCII alphanumeric tokens safe for PostgreSQL to_tsquery."""
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for raw in re.findall(r"[0-9a-zA-Z]+", (query or "").lower()):
+        if len(raw) < min_len or raw in _STOPWORDS or raw in seen:
+            continue
+        seen.add(raw)
+        tokens.append(raw)
+        if len(tokens) >= max_tokens:
+            break
+    return tokens
+
+
+def score_finding_relevance(
+    gap_title: str, queries: list[str], title: str, snippet: str
+) -> int:
+    """Compute a 0-100 relevance score using query token overlap and watchlist keywords."""
+    hay = f"{title} {snippet}".lower()
+    query_tokens: list[str] = []
+    seen: set[str] = set()
+    for text in [gap_title, *queries]:
+        for tok in _extract_alnum_tokens(text, min_len=3, max_tokens=12):
+            if tok not in seen:
+                seen.add(tok)
+                query_tokens.append(tok)
+
+    q_matches = sum(1 for tok in query_tokens if tok in hay)
+    k_matches = sum(1 for kw in TARGET_KEYWORDS if kw in hay)
+    return min(100, min(50, q_matches * 25) + min(50, k_matches * 25))
+
+
 def search_drive_for_query(cur, query: str, limit: int = 5) -> list[dict[str, Any]]:
-    """Search indexed Google Drive documents via PostgreSQL FTS + ILIKE fallback."""
+    """Search indexed Google Drive documents via PostgreSQL FTS (ranked AND/OR) + ILIKE fallback."""
     clean_q = (query or "").strip()
     if not clean_q:
         return []
     like_pat = f"%{clean_q}%"
-    cur.execute(
-        """SELECT id, name, category, web_view_link,
-                  COALESCE(
-                      NULLIF(ts_headline('simple', full_text, plainto_tsquery('simple', %s),
-                             'MaxWords=40, MinWords=12, StartSel=<<, StopSel=>>'), ''),
-                      LEFT(full_text, 280)
-                  ) AS snippet
-           FROM dossier_documents
-           WHERE to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')) @@ plainto_tsquery('simple', %s)
-              OR name ILIKE %s OR full_text ILIKE %s
-           ORDER BY drive_modified_time DESC NULLS LAST, id DESC
-           LIMIT %s""",
-        (clean_q, clean_q, like_pat, like_pat, limit),
-    )
+    tokens = _extract_alnum_tokens(clean_q, min_len=3, max_tokens=8)
+    or_expr = " | ".join(tokens)
+    if or_expr:
+        cur.execute(
+            """SELECT id, name, category, web_view_link,
+                      COALESCE(
+                          NULLIF(ts_headline('simple', full_text, to_tsquery('simple', %s),
+                                 'MaxWords=40, MinWords=12, StartSel=<<, StopSel=>>'), ''),
+                          NULLIF(ts_headline('simple', full_text, plainto_tsquery('simple', %s),
+                                 'MaxWords=40, MinWords=12, StartSel=<<, StopSel=>>'), ''),
+                          LEFT(full_text, 280)
+                      ) AS snippet
+               FROM dossier_documents
+               WHERE to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')) @@ (plainto_tsquery('simple', %s) || to_tsquery('simple', %s))
+                  OR name ILIKE %s OR full_text ILIKE %s
+               ORDER BY
+                   ts_rank_cd(to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')), plainto_tsquery('simple', %s)) DESC,
+                   ts_rank_cd(to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')), to_tsquery('simple', %s)) DESC,
+                   drive_modified_time DESC NULLS LAST,
+                   id DESC
+               LIMIT %s""",
+            (or_expr, clean_q, clean_q, or_expr, like_pat, like_pat, clean_q, or_expr, limit),
+        )
+    else:
+        cur.execute(
+            """SELECT id, name, category, web_view_link,
+                      COALESCE(
+                          NULLIF(ts_headline('simple', full_text, plainto_tsquery('simple', %s),
+                                 'MaxWords=40, MinWords=12, StartSel=<<, StopSel=>>'), ''),
+                          LEFT(full_text, 280)
+                      ) AS snippet
+               FROM dossier_documents
+               WHERE to_tsvector('simple', coalesce(name, '') || ' ' || coalesce(folder_path, '') || ' ' || coalesce(full_text, '')) @@ plainto_tsquery('simple', %s)
+                  OR name ILIKE %s OR full_text ILIKE %s
+               ORDER BY drive_modified_time DESC NULLS LAST, id DESC
+               LIMIT %s""",
+            (clean_q, clean_q, like_pat, like_pat, limit),
+        )
     rows = cur.fetchall()
     hits: list[dict[str, Any]] = []
     for r in rows:
@@ -308,13 +421,108 @@ def search_drive_for_query(cur, query: str, limit: int = 5) -> list[dict[str, An
     return hits
 
 
-def fetch_gdelt_for_query(
-    client: httpx.Client, query: str, limit: int = 5
+def fetch_regional_feeds(client: httpx.Client, force: bool = False) -> list[dict[str, str]]:
+    """Fetch and 10-minute cache verified NL & West-Africa news RSS feeds in parallel."""
+    now = time.monotonic()
+    with REGIONAL_CACHE_LOCK:
+        cached = REGIONAL_CACHE.get("entries") or []
+        if not force and cached and (now - float(REGIONAL_CACHE.get("ts") or 0.0)) < _REGIONAL_TTL:
+            return list(cached)
+
+    def _fetch_one(source_name: str, feed_url: str) -> list[dict[str, str]]:
+        try:
+            resp = client.get(feed_url, timeout=6)
+            if resp.status_code != 200:
+                return []
+            feed = feedparser.parse(resp.text)
+        except Exception:
+            return []
+        rows: list[dict[str, str]] = []
+        for entry in (feed.entries or [])[:25]:
+            title = str(getattr(entry, "title", "") or "").strip()
+            url = dossier.sanitize_url(getattr(entry, "link", None))
+            if not title or not url:
+                continue
+            pub = str(getattr(entry, "published", "") or "")[:22]
+            rows.append(
+                {
+                    "source_name": source_name,
+                    "title": title,
+                    "url": url,
+                    "published": pub,
+                }
+            )
+        return rows
+
+    all_entries: list[dict[str, str]] = []
+    with ThreadPoolExecutor(max_workers=len(REGIONAL_FEEDS)) as pool:
+        futures = [pool.submit(_fetch_one, name, url) for name, url in REGIONAL_FEEDS]
+        for fut in as_completed(futures):
+            try:
+                all_entries.extend(fut.result())
+            except Exception:
+                pass
+
+    if all_entries:
+        with REGIONAL_CACHE_LOCK:
+            REGIONAL_CACHE["ts"] = time.monotonic()
+            REGIONAL_CACHE["entries"] = list(all_entries)
+    return all_entries
+
+
+def search_regional_feeds_for_query(
+    client: httpx.Client, query: str, limit: int = 4
 ) -> list[dict[str, Any]]:
-    """Query GDELT 2.0 doc API for recent articles matching a gap query."""
+    """Match cached West-Africa & Dutch feeds against query tokens and target keywords."""
     clean_q = (query or "").strip()
     if not clean_q:
         return []
+    entries = fetch_regional_feeds(client)
+    scored: list[tuple[int, dict[str, Any]]] = []
+    tokens = _extract_alnum_tokens(clean_q, min_len=3, max_tokens=10)
+    for ent in entries:
+        low = ent["title"].lower()
+        q_hits = sum(1 for tok in tokens if tok in low)
+        k_hits = sum(1 for kw in TARGET_KEYWORDS if kw in low)
+        if q_hits == 0 and k_hits < 2:
+            continue
+        score = q_hits * 30 + k_hits * 20
+        pub = f" ({ent['published']})" if ent["published"] else ""
+        scored.append(
+            (
+                score,
+                {
+                    "source_type": "REGIONAL",
+                    "title": ent["title"],
+                    "snippet": f"{ent['source_name']}{pub}",
+                    "url": ent["url"],
+                    "doc_id": None,
+                },
+            )
+        )
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in scored[:limit]]
+
+
+def fetch_gdelt_for_query(
+    client: httpx.Client, query: str, limit: int = 5
+) -> list[dict[str, Any]]:
+    """Query GDELT 2.0 doc API with 5-minute TTL cache and 1.2s rate-limit pacing."""
+    global _GDELT_LAST_CALL
+    clean_q = (query or "").strip()
+    if not clean_q:
+        return []
+    cache_key = f"{clean_q.lower()}|{limit}"
+    now = time.monotonic()
+    with GDELT_CACHE_LOCK:
+        cached = GDELT_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _GDELT_TTL:
+            return list(cached[1])
+        wait_s = 1.2 - (now - _GDELT_LAST_CALL)
+        if wait_s > 0:
+            time.sleep(min(wait_s, 1.2))
+        _GDELT_LAST_CALL = time.monotonic()
+
     try:
         resp = client.get(
             "https://api.gdeltproject.org/api/v2/doc/doc",
@@ -344,17 +552,28 @@ def fetch_gdelt_for_query(
                 "doc_id": None,
             }
         )
+    with GDELT_CACHE_LOCK:
+        if len(GDELT_CACHE) > 64:
+            GDELT_CACHE.clear()
+        GDELT_CACHE[cache_key] = (time.monotonic(), list(hits))
     return hits
 
 
 def fetch_rss_for_query(
     client: httpx.Client, query: str, limit: int = 5
 ) -> list[dict[str, Any]]:
-    """Fetch Google News RSS entries for a gap query using bounded httpx timeout."""
+    """Fetch Google News RSS entries (auto-selecting GH/NL/US edition) using bounded timeout."""
     clean_q = (query or "").strip()
     if not clean_q:
         return []
-    rss_url = f"https://news.google.com/rss/search?q={quote_plus(clean_q)}&hl=en-US&gl=US&ceid=US:en"
+    low = clean_q.lower()
+    if any(w in low for w in ("tema", "nacoc", "ghana", "kwabenya", "fresna", "peasah", "accra")):
+        locale = "hl=en-GH&gl=GH&ceid=GH:en"
+    elif any(w in low for w in ("uitlevering", "sanctie", "overasselt", "rechtbank")):
+        locale = "hl=nl&gl=NL&ceid=NL:nl"
+    else:
+        locale = "hl=en-US&gl=US&ceid=US:en"
+    rss_url = f"https://news.google.com/rss/search?q={quote_plus(clean_q)}&{locale}"
     try:
         resp = client.get(rss_url, timeout=6)
         if resp.status_code != 200:
@@ -430,20 +649,39 @@ def scan_gap_in_db(
     finally:
         conn.close()
 
-    # Phase 2: External HTTP I/O with zero open DB connection/transaction
+    # Phase 2: Parallel external HTTP I/O (GDELT + RSS + Regional feeds) with zero open DB locks
     live_hits = 0
     own_client = http_client is None
     client = http_client or httpx.Client(follow_redirects=True)
     try:
+        tasks = []
         for q in clean_queries[:2]:
-            g_hits = fetch_gdelt_for_query(client, q, limit=4)
-            r_hits = fetch_rss_for_query(client, q, limit=4)
-            live_hits += len(g_hits) + len(r_hits)
-            candidates.extend(g_hits)
-            candidates.extend(r_hits)
+            tasks.append((fetch_gdelt_for_query, q))
+            tasks.append((fetch_rss_for_query, q))
+            tasks.append((search_regional_feeds_for_query, q))
+        if tasks:
+            with ThreadPoolExecutor(max_workers=min(6, len(tasks))) as pool:
+                futures = [pool.submit(fn, client, q, 4) for fn, q in tasks]
+                for fut in as_completed(futures):
+                    try:
+                        res_hits = fut.result() or []
+                        live_hits += len(res_hits)
+                        candidates.extend(res_hits)
+                    except Exception:
+                        pass
     finally:
         if own_client:
             client.close()
+
+    # Relevance filter for external hits (preserve all Drive FTS matches)
+    filtered_candidates: list[dict[str, Any]] = []
+    gap_title_str = str(gap.get("title") or "")
+    for item in candidates:
+        if item["source_type"] in ("GDELT", "RSS", "REGIONAL"):
+            rel = score_finding_relevance(gap_title_str, clean_queries, item["title"], item["snippet"])
+            if rel < 15:
+                continue
+        filtered_candidates.append(item)
 
     # Phase 3: Short DB write transaction for deduplicated findings + timestamp
     new_findings = 0
@@ -453,7 +691,7 @@ def scan_gap_in_db(
     try:
         cur = conn.cursor()
         try:
-            for item in candidates:
+            for item in filtered_candidates:
                 f_hash = compute_finding_hash(
                     gap_id,
                     item["source_type"],
@@ -487,7 +725,7 @@ def scan_gap_in_db(
                     if (
                         notify_telegram
                         and send_alert_fn is not None
-                        and item["source_type"] in ("GDELT", "RSS")
+                        and item["source_type"] in ("GDELT", "RSS", "REGIONAL")
                         and (severity in ("ORANJE", "ROOD") or gap["priority"] == "KRITIEK")
                         and len(pending_alerts) < 3
                     ):

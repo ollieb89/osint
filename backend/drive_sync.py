@@ -1,4 +1,5 @@
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import hashlib
 import html
@@ -309,7 +310,7 @@ def sync_drive_to_db(
     headers = {"Authorization": f"Bearer {token}"}
 
     own_client = http_client is None
-    client = http_client or httpx.Client()
+    client = http_client or httpx.Client(limits=httpx.Limits(max_connections=8, max_keepalive_connections=6))
     try:
         files, hit_limit = list_drive_files_recursive(client, headers, folder_id.strip())
         file_total = len(files)
@@ -341,10 +342,11 @@ def sync_drive_to_db(
                     for r in existing_rows
                 }
 
-                seen_ids: set[str] = set()
-                for idx, meta in enumerate(files, start=1):
+                # Prepare metadata and concurrently prefetch updated/new files when using our own httpx.Client
+                parsed_metas: list[tuple[dict[str, Any], str, str, str, str, str | None, int, Any, bool]] = []
+                to_fetch: list[tuple[str, str, dict[str, Any]]] = []
+                for meta in files:
                     fid = _clean_text(str(meta["id"]))
-                    seen_ids.add(fid)
                     name = _clean_text(str(meta.get("name") or "Naamloos")) or "Naamloos"
                     mime = _clean_text(str(meta.get("mimeType") or ""))
                     folder_path = _clean_text(str(meta.get("folder_path") or ""))
@@ -353,6 +355,30 @@ def sync_drive_to_db(
                     link = _clean_text(raw_link) if raw_link else None
                     size = int(meta.get("size") or 0)
                     mod_dt = _parse_iso_dt(meta.get("modifiedTime"))
+                    skip = bool(not force and fid in existing_map and mod_dt is not None and existing_map[fid] == mod_dt)
+                    parsed_metas.append((meta, fid, name, mime, folder_path, link, size, mod_dt, skip))
+                    if not skip:
+                        to_fetch.append((fid, name, meta))
+
+                prefetched_ok: dict[str, tuple[str, int]] = {}
+                prefetched_err: dict[str, Exception] = {}
+                if own_client and len(to_fetch) > 1:
+                    with ThreadPoolExecutor(max_workers=4) as pool:
+                        futs = {
+                            pool.submit(fetch_file_text, client, headers, m): (fid, name)
+                            for fid, name, m in to_fetch
+                        }
+                        for fut in as_completed(futs):
+                            fid, _ = futs[fut]
+                            try:
+                                prefetched_ok[fid] = fut.result()
+                            except Exception as exc:
+                                prefetched_err[fid] = exc
+
+                seen_ids: set[str] = set()
+                for idx, (meta, fid, name, mime, folder_path, link, size, mod_dt, skip) in enumerate(parsed_metas, start=1):
+                    category = category_from_folder_path(folder_path)
+                    seen_ids.add(fid)
 
                     _emit_progress(
                         progress_cb,
@@ -366,7 +392,7 @@ def sync_drive_to_db(
                         errors=len(errors),
                     )
 
-                    if not force and fid in existing_map and mod_dt is not None and existing_map[fid] == mod_dt:
+                    if skip:
                         unchanged += 1
                         _emit_progress(
                             progress_cb,
@@ -382,7 +408,12 @@ def sync_drive_to_db(
                         continue
 
                     try:
-                        full_text, page_count = fetch_file_text(client, headers, meta)
+                        if fid in prefetched_err:
+                            raise prefetched_err[fid]
+                        if fid in prefetched_ok:
+                            full_text, page_count = prefetched_ok[fid]
+                        else:
+                            full_text, page_count = fetch_file_text(client, headers, meta)
                     except Exception as exc:
                         logger.warning("Drive file sync failed for %s: %s", name, exc)
                         errors.append(f"{name}: {type(exc).__name__}")

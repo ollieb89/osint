@@ -1182,7 +1182,7 @@ def test_cron_layers_record_telemetry_and_manual_check_status(monkeypatch):
 
     monkeypatch.setattr(main.httpx, "get", lambda url, **kw: (_ for _ in ()).throw(RuntimeError("timeout")))
     assert main.cron_fetch_aviation() is False
-    assert recorded[-1] == ("aviation", "WARN", "OpenSky rate-limit/timeout", 0)
+    assert recorded[-1] == ("aviation", "WARN", "adsb.lol & OpenSky rate-limit/timeout", 0)
 
     # manual_check tracks jobs_failed when a job returns False and records MANUAL check_runs
     cur_mc = MagicMock()
@@ -1198,3 +1198,128 @@ def test_cron_layers_record_telemetry_and_manual_check_status(monkeypatch):
     assert r_mc.json() == {"status": "check_completed", "jobs": ["news"], "jobs_failed": ["gdelt"]}
     mc_sql = "\n".join(call.args[0] for call in cur_mc.execute.call_args_list)
     assert "INSERT INTO check_runs" in mc_sql
+
+
+def test_nginx_gzip_and_pooled_connection():
+    nginx_path = main.os.path.dirname(main.__file__) + "/../nginx.conf"
+    with open(nginx_path, encoding="utf-8") as f:
+        nc = f.read()
+    assert "gzip on;" in nc
+    assert "application/json" in nc
+
+    raw = MagicMock()
+    raw.closed = 0
+    pool = MagicMock()
+    pc = main._PooledConnection(pool, raw)
+    pc.close()
+    pc.close()  # double-close is a safe no-op
+    raw.rollback.assert_called_once()
+    pool.putconn.assert_called_once_with(raw, close=False)
+
+
+def test_actions_or_tsquery_relevance_and_caching(monkeypatch):
+    import actions
+    import httpx
+
+    # 1. Safe OR-tokenized to_tsquery strips punctuation/hyphens and uses %s parameters
+    cur = MagicMock()
+    cur.fetchall.return_value = [
+        {"id": 9, "name": "Tema_Doc.pdf", "category": "BRON", "web_view_link": "https://drive.google.com/file/d/9", "snippet": "<<Tema>>"}
+    ]
+    hits = actions.search_drive_for_query(cur, "Zentro-Solutions 'Tema': Port; 2,75t!", limit=4)
+    assert len(hits) == 1
+    sql_executed, params = cur.execute.call_args[0]
+    assert "to_tsquery('simple', %s)" in sql_executed
+    assert " | " in params[0] and "'" not in params[0] and ";" not in params[0]
+
+    # 2. Relevance scoring distinguishes high-signal matches from noise
+    hi = actions.score_finding_relevance("Tema Port gari", ["Tema gari"], "NACOC Tema cocaine bust", "2.75 tonnes gari")
+    lo = actions.score_finding_relevance("Tema Port gari", ["Tema gari"], "Weather forecast Tokyo", "Sunny skies")
+    assert hi >= 50 and lo < 15
+
+    # 3. Regional feed cache avoids redundant fetches within TTL
+    calls = {"n": 0}
+    rss_xml = '<rss><channel><item><title>Jos Leijdekkers Tema update</title><link>https://nos.nl/a/1</link><pubDate>Thu, 18 Dec 2026</pubDate></item></channel></rss>'
+
+    def handler(req):
+        calls["n"] += 1
+        return httpx.Response(200, text=rss_xml)
+
+    with actions.REGIONAL_CACHE_LOCK:
+        actions.REGIONAL_CACHE["ts"] = 0.0
+        actions.REGIONAL_CACHE["entries"] = []
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+        res1 = actions.search_regional_feeds_for_query(c, "Leijdekkers Tema", limit=4)
+        first_calls = calls["n"]
+        res2 = actions.search_regional_feeds_for_query(c, "Leijdekkers Tema", limit=4)
+        assert len(res1) >= 1 and res1[0]["source_type"] == "REGIONAL"
+        assert calls["n"] == first_calls  # served from 10-min TTL cache
+
+    # 4. GDELT 5-min TTL cache
+    gcalls = {"n": 0}
+
+    def ghandler(req):
+        gcalls["n"] += 1
+        return httpx.Response(200, json={"articles": [{"title": "Tema update", "url": "https://gdelt.test/1", "domain": "gdelt.test", "seendate": "20261218"}]})
+
+    with actions.GDELT_CACHE_LOCK:
+        actions.GDELT_CACHE.clear()
+        actions._GDELT_LAST_CALL = 0.0
+    with httpx.Client(transport=httpx.MockTransport(ghandler)) as gc:
+        g1 = actions.fetch_gdelt_for_query(gc, "Tema cache test", limit=3)
+        g2 = actions.fetch_gdelt_for_query(gc, "Tema cache test", limit=3)
+        assert len(g1) == 1 and len(g2) == 1 and gcalls["n"] == 1
+
+
+def test_adsb_lol_multi_hub_flagging_and_parallel_manual_check(monkeypatch):
+    recorded = []
+    alerts = []
+    monkeypatch.setattr(main, "_record_layer_status", lambda l, s, d, c=0: recorded.append((l, s, d, c)))
+    monkeypatch.setattr(main, "send_alert", lambda m: alerts.append(m) or True)
+
+    cur = MagicMock()
+    conn = MagicMock()
+    conn.cursor.return_value = cur
+    monkeypatch.setattr(main, "get_conn", lambda: conn)
+
+    class FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_get(url, **kw):
+        assert "api.adsb.lol" in url
+        # Duplicate ICAO hex across two hubs + one 7Q- Malawi tail number
+        return FakeResp(200, {"ac": [{"hex": "abc123", "r": "7Q-TEST", "flight": "ZNT1"}]})
+
+    monkeypatch.setattr(main.httpx, "get", fake_get)
+    assert main.cron_fetch_aviation() is True
+    assert len(alerts) == 1 and "7Q-TEST" in alerts[0]
+    assert recorded[-1][0] == "aviation" and recorded[-1][3] == 1  # 1 deduplicated aircraft
+
+    # Parallel manual_check sets _CHECK_CTX.in_manual_check inside each worker thread and preserves order
+    ctx_seen = {}
+
+    def mk_job(name):
+        def _j():
+            ctx_seen[name] = getattr(main._CHECK_CTX, "in_manual_check", False)
+            return True
+        return _j
+
+    cur_mc = MagicMock()
+    cur_mc.fetchone.return_value = {"value": "ORANJE"}
+    conn_mc = MagicMock()
+    conn_mc.cursor.return_value = cur_mc
+    monkeypatch.setattr(main, "get_conn", lambda: conn_mc)
+    monkeypatch.setattr(main, "cron_fetch_news", mk_job("news"))
+    monkeypatch.setattr(main, "cron_fetch_gdelt", mk_job("gdelt"))
+    monkeypatch.setattr(main, "cron_fetch_aviation", mk_job("aviation"))
+
+    client = TestClient(main.app)
+    resp = client.post("/api/run-check?jobs=aviation,news,gdelt")
+    assert resp.status_code == 200
+    assert resp.json()["jobs"] == ["aviation", "news", "gdelt"]
+    assert ctx_seen == {"aviation": True, "news": True, "gdelt": True}
