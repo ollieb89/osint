@@ -972,6 +972,66 @@ def test_progress_endpoints_and_selective_run_check(monkeypatch):
     assert p_drive.status_code == 200
     assert "running" in p_drive.json() and "phase" in p_drive.json()
 
+    # Empty jobs param -> 422; duplicate job name deduplicated; exception sets running=False; 409 lock contention
+    assert client.post("/api/run-check?jobs=,,,").status_code == 422
+
+    ran.clear()
+    r_dup = client.post("/api/run-check?jobs=aviation,aviation")
+    assert r_dup.status_code == 200 and r_dup.json()["jobs"] == ["aviation"] and ran == ["aviation"]
+
+    monkeypatch.setattr(main, "cron_fetch_news", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    r_err = client.post("/api/run-check?jobs=news,aviation")
+    assert r_err.status_code == 200 and r_err.json()["jobs"] == ["aviation"]
+    assert client.get("/api/run-check/progress").json()["running"] is False
+
+    assert main.RUN_CHECK_LOCK.acquire(blocking=False)
+    try:
+        assert client.post("/api/run-check?jobs=aviation").status_code == 409
+    finally:
+        main.RUN_CHECK_LOCK.release()
+
+
+def test_drive_sync_progress_unchanged_errors_and_lock(monkeypatch, tmp_path):
+    import drive_sync
+
+    sa_file = tmp_path / "sa.json"
+    sa_file.write_text("{}")
+
+    files = [
+        {"id": "f1", "name": "Same.txt", "mimeType": "text/plain", "folder_path": "", "size": 10, "modifiedTime": "2026-12-18T00:00:00Z"},
+        {"id": "f2", "name": "Broken.pdf", "mimeType": "application/pdf", "folder_path": "", "size": 12, "modifiedTime": "2026-12-18T00:01:00Z"},
+    ]
+    monkeypatch.setattr(drive_sync, "get_access_token", lambda p: "tok")
+    monkeypatch.setattr(drive_sync, "list_drive_files_recursive", lambda c, h, fid: (files, False))
+    monkeypatch.setattr(drive_sync, "fetch_file_text", lambda c, h, m: (_ for _ in ()).throw(ValueError("bad pdf")))
+
+    fake_cur = MagicMock()
+    fake_cur.fetchall.return_value = [{"drive_file_id": "f1", "drive_modified_time": drive_sync._parse_iso_dt("2026-12-18T00:00:00Z")}]
+    fake_cur.fetchone.return_value = {"total": 1}
+    fake_conn = MagicMock()
+    fake_conn.cursor.return_value = fake_cur
+
+    events = []
+    res = drive_sync.sync_drive_to_db(
+        lambda: fake_conn,
+        "folder-1",
+        str(sa_file),
+        progress_cb=lambda info: events.append((info["phase"], info["processed"], info["unchanged"], info["errors"])),
+    )
+    assert res["unchanged"] == 1 and len(res["errors"]) == 1
+    assert ("syncing", 1, 1, 0) in events
+    assert ("syncing", 2, 1, 1) in events
+    assert events[-1] == ("completed", 2, 1, 1)
+
+    client = TestClient(main.app)
+    monkeypatch.setattr(main, "GDRIVE_FOLDER_ID", "folder-1")
+    monkeypatch.setattr(main, "GDRIVE_SERVICE_ACCOUNT_FILE", str(sa_file))
+    assert main.DRIVE_SYNC_LOCK.acquire(blocking=False)
+    try:
+        assert client.post("/api/drive/sync").status_code == 409
+    finally:
+        main.DRIVE_SYNC_LOCK.release()
+
 
 def test_frontend_has_all_page_scan_buttons_and_progress_tracker():
     html = (main.os.path.dirname(main.__file__) + "/../frontend/index.html")

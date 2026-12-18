@@ -2585,13 +2585,17 @@
       logConsole('Start volledige server + 4-laags OSINT-check...', 'INFO');
 
       let pollId = null;
-      let runFailed = false;
+      let pollStopped = false;
+      let pollInFlight = false;
       try {
         pollId = setInterval(async () => {
+          if (pollStopped || pollInFlight) return;
+          pollInFlight = true;
           try {
             const pRes = await fetchWithTimeout('/api/run-check/progress', {}, 3000);
-            if (!pRes.ok) return;
+            if (!pRes.ok || pollStopped) return;
             const p = await pRes.json();
+            if (pollStopped) return;
             if (p.running) {
               const jobLabels = { news: 'Nieuws RSS', gdelt: 'GDELT 2.0', aviation: 'OpenSky Luchtvaart', drive: 'Google Drive' };
               const label = jobLabels[p.current_job] || p.current_job || 'Server jobs';
@@ -2602,6 +2606,9 @@
               );
             }
           } catch (e) {}
+          finally {
+            pollInFlight = false;
+          }
         }, 600);
 
         try {
@@ -2609,10 +2616,13 @@
           if (srvRes.ok) {
             const srvData = await srvRes.json().catch(() => ({}));
             logConsole(`Server-side OSINT-check voltooid (${(srvData.jobs || []).join(', ')}).`, 'OK');
+          } else if (srvRes.status === 409) {
+            logConsole('Server-side OSINT-check draait al; browserlagen lopen door.', 'WARN');
           }
         } catch (e) {
           logConsole('Server-side /api/run-check niet bereikbaar; browserlagen lopen door.', 'WARN');
         } finally {
+          pollStopped = true;
           if (pollId) { clearInterval(pollId); pollId = null; }
         }
 
@@ -2674,15 +2684,17 @@
         }
         return true;
       } catch (err) {
-        runFailed = true;
-        if (!nested) ProgressTracker.finish(`OSINT-check fout: ${err.message}`, true);
+        if (!nested) {
+          ProgressTracker.finish(`OSINT-check fout: ${err.message}`, true);
+          showToast(`OSINT-check mislukt: ${err.message}`, 'error');
+        }
         throw err;
       } finally {
+        pollStopped = true;
         if (pollId) clearInterval(pollId);
         setButtonBusy('btn-run-check', false);
         setButtonBusy('btn-overview-scan', false);
-        if (!nested && !runFailed) activeHeavyScan = null;
-        if (!nested && runFailed) activeHeavyScan = null;
+        if (!nested) activeHeavyScan = null;
       }
     }
 
@@ -2942,7 +2954,8 @@
       }
       saveState();
       renderGapsProgress();
-      const savePromise = (async () => {
+      const prev = pendingGapSaves[id] || Promise.resolve();
+      const savePromise = prev.catch(() => {}).then(async () => {
         try {
           const payload = field === 'scan_queries' ? { scan_queries: gap.scan_queries } : { [field]: value };
           const res = await fetchWithTimeout(`/api/gaps/${encodeURIComponent(id)}`, {
@@ -2958,7 +2971,7 @@
         } catch (err) {
           showToast(`Gat #${id} opslaan mislukt: ${err.message}`, 'error');
         }
-      })();
+      });
       pendingGapSaves[id] = savePromise;
       try {
         await savePromise;
@@ -3052,6 +3065,11 @@
             if (pendingGapSaves[g.id]) await pendingGapSaves[g.id];
             const res = await fetchWithTimeout(`/api/gaps/${encodeURIComponent(g.id)}/scan`, { method: 'POST' }, 60000);
             const body = await res.json().catch(() => ({}));
+            if (res.status === 409) {
+              errorCount++;
+              showToast(body.detail || 'Server gat-scan is al bezig; batch gestopt.', 'warn');
+              break;
+            }
             if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
             scannedCount++;
             totalNew += Number(body.new_findings || 0);
@@ -3161,8 +3179,9 @@
           ProgressTracker.update(i + 1, `Gat #${gid} klaar`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
         }
         await loadGapsFromServer();
-        ProgressTracker.finish(`Tema-scan klaar: ${done}/${temaGapIds.length} dossiers, ${totalNew} nieuwe treffers.`, errors > 0 && done === 0, `${totalDrive} Drive • ${totalLive} live`);
-        showToast(`Tema-scan klaar: ${totalNew} nieuwe treffers (${totalDrive} Drive, ${totalLive} live).`, errors ? 'warn' : 'success');
+        const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
+        ProgressTracker.finish(`Tema-scan klaar${stoppedNote}: ${done}/${temaGapIds.length} dossiers, ${totalNew} nieuwe treffers.`, errors > 0 && done === 0, `${totalDrive} Drive • ${totalLive} live`);
+        showToast(`Tema-scan klaar${stoppedNote}: ${totalNew} nieuwe treffers (${totalDrive} Drive, ${totalLive} live).`, errors ? 'warn' : 'success');
       } finally {
         setButtonBusy('btn-scan-tema', false);
         activeHeavyScan = null;
@@ -3233,8 +3252,9 @@
         }
 
         await Promise.all([loadVesselsFromServer(), loadGapsFromServer()]);
-        ProgressTracker.finish(`Maritieme & luchtvaartscan klaar: ${totalNew} nieuwe treffers.`, errors > 0 && totalNew === 0, `${totalDrive} Drive • ${totalLive} live`);
-        showToast(`Maritieme & luchtvaartscan voltooid (${totalNew} nieuwe treffers).`, errors ? 'warn' : 'success');
+        const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
+        ProgressTracker.finish(`Maritieme & luchtvaartscan klaar${stoppedNote}: ${totalNew} nieuwe treffers.`, errors > 0 && totalNew === 0, `${totalDrive} Drive • ${totalLive} live`);
+        showToast(`Maritieme & luchtvaartscan voltooid${stoppedNote} (${totalNew} nieuwe treffers).`, errors ? 'warn' : 'success');
       } finally {
         setButtonBusy('btn-scan-maritime', false);
         activeHeavyScan = null;
@@ -3258,17 +3278,23 @@
     }
 
     async function refreshVaultAndCheckFindings() {
+      const ownTracker = !activeHeavyScan;
       setButtonBusy('btn-vault-scan', true, 'Verversen...');
-      ProgressTracker.start('Bewijskluis & Treffers verversen', 2, 'Ophalen opgeslagen bewijsstukken...');
+      if (ownTracker) {
+        ProgressTracker.start('Bewijskluis & Treffers verversen', 2, 'Ophalen opgeslagen bewijsstukken...');
+      }
       try {
         await loadVaultFromServer();
-        ProgressTracker.update(1, 'Controleren nieuwe inlichtingentreffers...');
+        if (ownTracker) ProgressTracker.update(1, 'Controleren nieuwe inlichtingentreffers...');
         await loadGapsFromServer();
         const newCount = (appState.gaps || []).reduce((acc, g) => acc + Number(g.new_count || 0), 0);
-        ProgressTracker.finish(`Bewijskluis up-to-date (${appState.vault.length} stukken, ${newCount} nieuwe treffers).`, false, `${appState.vault.length} bewijs`);
+        if (ownTracker) {
+          ProgressTracker.finish(`Bewijskluis up-to-date (${appState.vault.length} stukken, ${newCount} nieuwe treffers).`, false, `${appState.vault.length} bewijs`);
+        }
         showToast(`Bewijskluis ververst (${appState.vault.length} stukken, ${newCount} nieuwe treffers).`, 'success');
       } catch (err) {
-        ProgressTracker.finish(`Verversen mislukt: ${err.message}`, true);
+        if (ownTracker) ProgressTracker.finish(`Verversen mislukt: ${err.message}`, true);
+        showToast(`Bewijskluis verversen mislukt: ${err.message}`, 'error');
       } finally {
         setButtonBusy('btn-vault-scan', false);
       }
@@ -3316,17 +3342,22 @@
     }
 
     async function sendTelegramBriefing() {
+      const ownTracker = !activeHeavyScan;
       setButtonBusy('btn-tg-briefing', true, 'Versturen...');
       setButtonBusy('btn-logbook-tg', true, 'Versturen...');
-      ProgressTracker.start('Telegram Operationele Briefing', 1, 'Briefing samenstellen en verzenden...');
+      if (ownTracker) {
+        ProgressTracker.start('Telegram Operationele Briefing', 1, 'Briefing samenstellen en verzenden...');
+      } else {
+        showToast('Telegram briefing versturen...', 'info');
+      }
       try {
         const res = await fetchWithTimeout('/api/telegram/briefing', { method: 'POST' }, 15000);
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
-        ProgressTracker.finish('Operationele briefing verzonden via Telegram.', false);
+        if (ownTracker) ProgressTracker.finish('Operationele briefing verzonden via Telegram.', false);
         showToast('Operationele briefing verzonden via Telegram.', 'success');
       } catch (err) {
-        ProgressTracker.finish(`Telegram briefing mislukt: ${err.message}`, true);
+        if (ownTracker) ProgressTracker.finish(`Telegram briefing mislukt: ${err.message}`, true);
         showToast(`Telegram: ${err.message}`, 'error');
       } finally {
         setButtonBusy('btn-tg-briefing', false);
@@ -3855,12 +3886,17 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
       showToast('Google Drive sync gestart...', 'info');
 
       let pollId = null;
+      let pollStopped = false;
+      let pollInFlight = false;
       try {
         pollId = setInterval(async () => {
+          if (pollStopped || pollInFlight) return;
+          pollInFlight = true;
           try {
             const pRes = await fetchWithTimeout('/api/drive/sync/progress', {}, 3000);
-            if (!pRes.ok) return;
+            if (!pRes.ok || pollStopped) return;
             const p = await pRes.json();
+            if (pollStopped) return;
             const total = Number(p.total || 0);
             const processed = Number(p.processed || 0);
             const statsTxt = `${Number(p.synced || 0)} bijgewerkt • ${Number(p.unchanged || 0)} ongewijzigd`;
@@ -3874,9 +3910,14 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
               if (lineEl) lineEl.textContent = `${detail} (${statsTxt})`;
             }
           } catch (e) {}
+          finally {
+            pollInFlight = false;
+          }
         }, 700);
 
         const res = await fetchWithTimeout(`/api/drive/sync?force=${force ? 'true' : 'false'}`, { method: 'POST' }, 180000);
+        pollStopped = true;
+        if (pollId) { clearInterval(pollId); pollId = null; }
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
         const errCount = Array.isArray(data.errors) ? data.errors.length : 0;
@@ -3886,10 +3927,13 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
         showToast(msg, errCount ? 'info' : 'success');
         await Promise.all([loadDriveStatus(), loadDocumentsFromServer()]);
       } catch (err) {
+        pollStopped = true;
+        if (pollId) { clearInterval(pollId); pollId = null; }
         if (lineEl) lineEl.textContent = `Drive sync mislukt: ${err.message}`;
         ProgressTracker.finish(`Drive sync: ${err.message}`, true);
         showToast(`Drive sync: ${err.message}`, 'error');
       } finally {
+        pollStopped = true;
         if (pollId) clearInterval(pollId);
         setButtonBusy(btnId, false);
         activeHeavyScan = null;
