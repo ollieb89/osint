@@ -9,6 +9,8 @@
 - **Laag 0** — frontend reads server-collected events from `/api/events` and checks `/api/health` in network diagnostics.
 - **GDELT cron** — backend polls GDELT 2.0 every 30 min (same query as the v4.5 Laag 2); RSS queries extended with Tema Port, Duazon and Adebayor topics.
 - Shared `classify()` severity rule (ORANJE keywords incl. tema, duazon, aanhouding).
+- **€2M Tiproute** — het overzicht bundelt kritieke gaten, nieuwe treffers en bewijs in een kopieerbare briefing met drie concrete vervolgroutes. Prioriteit is een onderzoeksvolgorde, geen uitbetalingskans.
+- **Verbeterd ROOD-tipformulier** — live kernzin en volledige politiebriefing, aparte velden voor feitelijke waarneming en onzekerheden, volledigheidscontrole en toetsenbordvriendelijke modals. Tipgegevens worden niet automatisch opgeslagen of verzonden.
 
 ## Run
 ```
