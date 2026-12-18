@@ -24,8 +24,9 @@ DRIVE_SYNC_LOCK = threading.Lock()
 GAP_SCAN_LOCK = threading.Lock()
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://osint:osintpass@db:5432/crimedesk")
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+actions.configure_http_logging_safety()
 GDRIVE_FOLDER_ID = os.getenv("GDRIVE_FOLDER_ID", "").strip()
 GDRIVE_SERVICE_ACCOUNT_FILE = os.getenv("GDRIVE_SERVICE_ACCOUNT_FILE", "/run/secrets/drive-sa.json").strip()
 
@@ -194,13 +195,19 @@ def cron_scan_open_gaps():
                 cur.close()
         finally:
             conn.close()
-        for gid in gap_ids:
-            try:
-                actions.scan_gap_in_db(
-                    get_conn, gid, classify, send_alert_fn=send_alert, notify_telegram=True
-                )
-            except Exception:
-                logger.exception("Scheduled gap scan failed for gap %s", gid)
+        with httpx.Client(follow_redirects=True) as http_client:
+            for gid in gap_ids:
+                try:
+                    actions.scan_gap_in_db(
+                        get_conn,
+                        gid,
+                        classify,
+                        send_alert_fn=send_alert,
+                        notify_telegram=True,
+                        http_client=http_client,
+                    )
+                except Exception:
+                    logger.exception("Scheduled gap scan failed for gap %s", gid)
     finally:
         GAP_SCAN_LOCK.release()
 
@@ -557,6 +564,7 @@ def delete_dossier_item(item_id: int):
             conn.commit()
             return {"deleted": item_id}
         except HTTPException:
+            conn.rollback()
             raise
         except Exception:
             conn.rollback()
@@ -890,6 +898,7 @@ def patch_gap(gap_id: int, req: GapPatchRequest):
             conn.commit()
             return row
         except HTTPException:
+            conn.rollback()
             raise
         except Exception:
             conn.rollback()
@@ -917,21 +926,33 @@ def scan_all_open_gaps(notify: bool = True):
             conn.close()
 
         results = []
+        errors = []
         total_new = 0
         total_alerts = 0
-        for gid in gap_ids:
-            res = actions.scan_gap_in_db(
-                get_conn, gid, classify, send_alert_fn=send_alert, notify_telegram=notify
-            )
-            results.append(res)
-            total_new += int(res["new_findings"])
-            total_alerts += int(res["alerts_sent"])
+        with httpx.Client(follow_redirects=True) as http_client:
+            for gid in gap_ids:
+                try:
+                    res = actions.scan_gap_in_db(
+                        get_conn,
+                        gid,
+                        classify,
+                        send_alert_fn=send_alert,
+                        notify_telegram=notify,
+                        http_client=http_client,
+                    )
+                    results.append(res)
+                    total_new += int(res["new_findings"])
+                    total_alerts += int(res["alerts_sent"])
+                except Exception as exc:
+                    logger.exception("Gap scan failed during batch for gap %s", gid)
+                    errors.append({"gap_id": gid, "error": type(exc).__name__})
         return {
-            "status": "ok",
+            "status": "ok" if not errors else "partial",
             "scanned_gaps": len(results),
             "new_findings": total_new,
             "alerts_sent": total_alerts,
             "results": results,
+            "errors": errors,
         }
     finally:
         GAP_SCAN_LOCK.release()
@@ -968,6 +989,7 @@ def patch_finding(finding_id: int, req: FindingPatchRequest):
             conn.commit()
             return row
         except HTTPException:
+            conn.rollback()
             raise
         except Exception:
             conn.rollback()
@@ -1011,6 +1033,7 @@ def promote_finding_to_vault(finding_id: int, req: FindingPromoteRequest | None 
             conn.commit()
             return vault_row
         except HTTPException:
+            conn.rollback()
             raise
         except Exception:
             conn.rollback()
@@ -1104,6 +1127,7 @@ def delete_vault_item(item_id: int):
             conn.commit()
             return {"deleted": item_id}
         except HTTPException:
+            conn.rollback()
             raise
         except Exception:
             conn.rollback()
@@ -1202,6 +1226,7 @@ def delete_vessel(imo: str):
             conn.commit()
             return {"deleted": imo}
         except HTTPException:
+            conn.rollback()
             raise
         except Exception:
             conn.rollback()

@@ -2582,7 +2582,7 @@
         const res = await fetchWithTimeout('/api/vessels', {}, 5000);
         if (!res.ok) return;
         const rows = await res.json();
-        if (Array.isArray(rows) && rows.length > 0) {
+        if (Array.isArray(rows)) {
           maritimeWatchlist = rows.map(r => ({
             imo: r.imo,
             mmsi: r.mmsi || '',
@@ -2655,8 +2655,14 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         }, 6000);
-        if (res.ok) showToast(`Gat #${id} opgeslagen in PostgreSQL.`, 'success');
-      } catch (e) {}
+        if (res.ok) {
+          showToast(`Gat #${id} opgeslagen in PostgreSQL.`, 'success');
+        } else {
+          showToast(`Gat #${id} opslaan mislukt (HTTP ${res.status}).`, 'error');
+        }
+      } catch (err) {
+        showToast(`Gat #${id} opslaan mislukt: ${err.message}`, 'error');
+      }
     }
 
     async function scanSingleGap(id) {
@@ -2872,7 +2878,7 @@
             <a href="https://www.vesselfinder.com/vessels/details/${encodeURIComponent(s.imo)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[11px] font-mono text-cyan-300">VF ↗</a>
             <a href="https://www.marinetraffic.com/en/ais/details/ships/imo:${encodeURIComponent(s.imo)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[11px] font-mono text-cyan-300">MT ↗</a>
             <a href="https://www.equasis.org/" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-obsidian border border-borderSubtle hover:border-cyan-500/40 text-[11px] font-mono text-slate-300">Equasis ↗</a>
-            <button onclick="deleteVessel('${escapeHtml(s.imo)}')" class="px-1.5 py-1 rounded bg-obsidian border border-borderSubtle hover:text-rose-400 text-[11px] font-mono text-slate-500" title="Verwijder uit watchlist">✕</button>
+            <button data-imo="${escapeHtml(s.imo)}" onclick="deleteVessel(this.dataset.imo)" class="px-1.5 py-1 rounded bg-obsidian border border-borderSubtle hover:text-rose-400 text-[11px] font-mono text-slate-500" title="Verwijder uit watchlist">✕</button>
           </td>
         </tr>
       `).join('');
@@ -2991,7 +2997,7 @@
             </div>
             <div class="flex items-center gap-2">
               <span class="font-mono text-[10px] text-slate-500">${escapeHtml(v.timestamp)}</span>
-              <button onclick="deleteEvidence('${escapeHtml(v.id)}')" class="text-slate-600 hover:text-rose-400 text-xs" title="Verwijder">&times;</button>
+              <button data-id="${escapeHtml(v.id)}" onclick="deleteEvidence(this.dataset.id)" class="text-slate-600 hover:text-rose-400 text-xs" title="Verwijder">&times;</button>
             </div>
           </div>
           <div class="text-xs font-bold text-white">${escapeHtml(v.title)}</div>
@@ -2999,7 +3005,7 @@
           ${typeof v.url === 'string' && /^https?:\/\//i.test(v.url) ? `<div class="text-[11px] font-mono truncate"><a href="${escapeHtml(v.url)}" target="_blank" rel="noopener noreferrer" class="text-cyan-400 hover:underline">${escapeHtml(v.url)} ↗</a></div>` : ''}
           <div class="pt-1.5 border-t border-borderSubtle/60 flex items-center justify-between gap-2">
             <span class="font-mono text-[10px] text-slate-500 truncate">SHA-256: ${escapeHtml(v.hash)}</span>
-            <button onclick="copyTextToClipboard('${escapeHtml(v.hash)}', 'SHA-256 hash gekopieerd')" class="shrink-0 text-[10px] font-mono text-cyan-400 hover:text-cyan-300">Kopieer Hash</button>
+            <button data-hash="${escapeHtml(v.hash)}" onclick="copyTextToClipboard(this.dataset.hash, 'SHA-256 hash gekopieerd')" class="shrink-0 text-[10px] font-mono text-cyan-400 hover:text-cyan-300">Kopieer Hash</button>
           </div>
         </div>
       `).join('');

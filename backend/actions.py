@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import logging
+import re
 from typing import Any
 from urllib.parse import quote_plus
 
@@ -11,6 +12,30 @@ import httpx
 import dossier
 
 logger = logging.getLogger(__name__)
+_BOT_TOKEN_RE = re.compile(r"(/bot)[^/\s]+")
+
+
+class _TelegramTokenRedactingFilter(logging.Filter):
+    """Ensure Telegram bot tokens in HTTP client URLs never hit logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if "/bot" in msg:
+            record.msg = _BOT_TOKEN_RE.sub(r"\1<REDACTED>", msg)
+            record.args = ()
+        return True
+
+
+def configure_http_logging_safety() -> None:
+    """Silence verbose httpx INFO request logs and redact any bot token in HTTP logs."""
+    for name in ("httpx", "httpcore"):
+        hlog = logging.getLogger(name)
+        hlog.setLevel(logging.WARNING)
+        if not any(isinstance(f, _TelegramTokenRedactingFilter) for f in hlog.filters):
+            hlog.addFilter(_TelegramTokenRedactingFilter())
+
+
+configure_http_logging_safety()
 
 VALID_STOPLICHT = {"GROEN", "ORANJE", "ROOD"}
 VALID_GAP_STATUS = {"Open", "In Onderzoek", "Gedeeltelijk", "Gesloten"}
@@ -294,7 +319,7 @@ def fetch_gdelt_for_query(
         resp = client.get(
             "https://api.gdeltproject.org/api/v2/doc/doc",
             params={"query": clean_q, "mode": "artlist", "maxrecords": limit, "format": "json"},
-            timeout=10,
+            timeout=6,
         )
         if resp.status_code != 200:
             return []
@@ -331,7 +356,7 @@ def fetch_rss_for_query(
         return []
     rss_url = f"https://news.google.com/rss/search?q={quote_plus(clean_q)}&hl=en-US&gl=US&ceid=US:en"
     try:
-        resp = client.get(rss_url, timeout=10)
+        resp = client.get(rss_url, timeout=6)
         if resp.status_code != 200:
             return []
         feed = feedparser.parse(resp.text)
@@ -365,122 +390,139 @@ def scan_gap_in_db(
     notify_telegram: bool = True,
     http_client: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """Scan Drive FTS, GDELT, and Google News RSS for a single intelligence gap."""
+    """Scan Drive FTS, GDELT, and Google News RSS for a single intelligence gap without holding DB locks across HTTP I/O."""
+    candidates: list[dict[str, Any]] = []
+    drive_hits = 0
+
+    # Phase 1: Short DB read for gap metadata + indexed Drive FTS matches
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT id, priority, title, scan_queries FROM intelligence_gaps WHERE id = %s",
+                (gap_id,),
+            )
+            gap = cur.fetchone()
+            if not gap:
+                raise KeyError(f"Gap {gap_id} not found")
+
+            queries = gap.get("scan_queries") or []
+            if isinstance(queries, str):
+                try:
+                    queries = json.loads(queries)
+                except json.JSONDecodeError:
+                    queries = []
+            if not isinstance(queries, list):
+                queries = []
+            clean_queries = [str(q).strip() for q in queries if str(q).strip()][:8]
+
+            for q in clean_queries:
+                d_hits = search_drive_for_query(cur, q, limit=4)
+                drive_hits += len(d_hits)
+                candidates.extend(d_hits)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+    # Phase 2: External HTTP I/O with zero open DB connection/transaction
+    live_hits = 0
     own_client = http_client is None
     client = http_client or httpx.Client(follow_redirects=True)
     try:
-        conn = get_conn()
-        try:
-            cur = conn.cursor()
-            try:
-                cur.execute(
-                    "SELECT id, priority, title, scan_queries FROM intelligence_gaps WHERE id = %s",
-                    (gap_id,),
-                )
-                gap = cur.fetchone()
-                if not gap:
-                    raise KeyError(f"Gap {gap_id} not found")
-
-                queries = gap.get("scan_queries") or []
-                if isinstance(queries, str):
-                    try:
-                        queries = json.loads(queries)
-                    except json.JSONDecodeError:
-                        queries = []
-                clean_queries = [str(q).strip() for q in queries if str(q).strip()][:6]
-
-                candidates: list[dict[str, Any]] = []
-                drive_hits = 0
-                live_hits = 0
-
-                for q in clean_queries:
-                    d_hits = search_drive_for_query(cur, q, limit=4)
-                    drive_hits += len(d_hits)
-                    candidates.extend(d_hits)
-
-                for q in clean_queries[:2]:
-                    g_hits = fetch_gdelt_for_query(client, q, limit=4)
-                    r_hits = fetch_rss_for_query(client, q, limit=4)
-                    live_hits += len(g_hits) + len(r_hits)
-                    candidates.extend(g_hits)
-                    candidates.extend(r_hits)
-
-                new_findings = 0
-                pending_alerts: list[str] = []
-                seen_hashes: set[str] = set()
-
-                for item in candidates:
-                    f_hash = compute_finding_hash(
-                        gap_id,
-                        item["source_type"],
-                        item["title"],
-                        item["url"],
-                        item["doc_id"],
-                    )
-                    if f_hash in seen_hashes:
-                        continue
-                    seen_hashes.add(f_hash)
-                    severity = classify_fn(f"{item['title']} {item['snippet']}")
-                    cur.execute(
-                        """INSERT INTO gap_findings
-                               (gap_id, source_type, title, snippet, url, doc_id, severity, status, finding_hash)
-                           VALUES (%s, %s, %s, %s, %s, %s, %s, 'NIEUW', %s)
-                           ON CONFLICT (finding_hash) DO NOTHING
-                           RETURNING id""",
-                        (
-                            gap_id,
-                            item["source_type"],
-                            item["title"],
-                            item["snippet"][:600],
-                            item["url"],
-                            item["doc_id"],
-                            severity,
-                            f_hash,
-                        ),
-                    )
-                    if cur.fetchone() is not None:
-                        new_findings += 1
-                        if (
-                            notify_telegram
-                            and send_alert_fn is not None
-                            and item["source_type"] in ("GDELT", "RSS")
-                            and (severity in ("ORANJE", "ROOD") or gap["priority"] == "KRITIEK")
-                            and len(pending_alerts) < 3
-                        ):
-                            link_line = f"\n{item['url']}" if item["url"] else ""
-                            pending_alerts.append(
-                                f"[GAT #{gap_id} • {severity}] {item['source_type']}: {item['title']}{link_line}"
-                            )
-
-                cur.execute(
-                    "UPDATE intelligence_gaps SET last_scanned_at = NOW() WHERE id = %s",
-                    (gap_id,),
-                )
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                cur.close()
-        finally:
-            conn.close()
-
-        alerts_sent = 0
-        if notify_telegram and send_alert_fn is not None:
-            for msg in pending_alerts:
-                if send_alert_fn(msg):
-                    alerts_sent += 1
-
-        return {
-            "gap_id": gap_id,
-            "new_findings": new_findings,
-            "drive_hits": drive_hits,
-            "live_hits": live_hits,
-            "alerts_sent": alerts_sent,
-        }
+        for q in clean_queries[:2]:
+            g_hits = fetch_gdelt_for_query(client, q, limit=4)
+            r_hits = fetch_rss_for_query(client, q, limit=4)
+            live_hits += len(g_hits) + len(r_hits)
+            candidates.extend(g_hits)
+            candidates.extend(r_hits)
     finally:
         if own_client:
             client.close()
+
+    # Phase 3: Short DB write transaction for deduplicated findings + timestamp
+    new_findings = 0
+    pending_alerts: list[str] = []
+    seen_hashes: set[str] = set()
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        try:
+            for item in candidates:
+                f_hash = compute_finding_hash(
+                    gap_id,
+                    item["source_type"],
+                    item["title"],
+                    item["url"],
+                    item["doc_id"],
+                )
+                if f_hash in seen_hashes:
+                    continue
+                seen_hashes.add(f_hash)
+                severity = classify_fn(f"{item['title']} {item['snippet']}")
+                cur.execute(
+                    """INSERT INTO gap_findings
+                           (gap_id, source_type, title, snippet, url, doc_id, severity, status, finding_hash)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, 'NIEUW', %s)
+                       ON CONFLICT (finding_hash) DO NOTHING
+                       RETURNING id""",
+                    (
+                        gap_id,
+                        item["source_type"],
+                        item["title"],
+                        item["snippet"][:600],
+                        item["url"],
+                        item["doc_id"],
+                        severity,
+                        f_hash,
+                    ),
+                )
+                if cur.fetchone() is not None:
+                    new_findings += 1
+                    if (
+                        notify_telegram
+                        and send_alert_fn is not None
+                        and item["source_type"] in ("GDELT", "RSS")
+                        and (severity in ("ORANJE", "ROOD") or gap["priority"] == "KRITIEK")
+                        and len(pending_alerts) < 3
+                    ):
+                        link_line = f"\n{item['url']}" if item["url"] else ""
+                        pending_alerts.append(
+                            f"[GAT #{gap_id} • {severity}] {item['source_type']}: {item['title']}{link_line}"
+                        )
+
+            cur.execute(
+                "UPDATE intelligence_gaps SET last_scanned_at = NOW() WHERE id = %s",
+                (gap_id,),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+    # Phase 4: Telegram notifications strictly after DB commit
+    alerts_sent = 0
+    if notify_telegram and send_alert_fn is not None:
+        for msg in pending_alerts:
+            if send_alert_fn(msg):
+                alerts_sent += 1
+
+    return {
+        "gap_id": gap_id,
+        "new_findings": new_findings,
+        "drive_hits": drive_hits,
+        "live_hits": live_hits,
+        "alerts_sent": alerts_sent,
+    }
 
 
 def build_telegram_briefing(cur) -> str:
