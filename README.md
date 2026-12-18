@@ -23,3 +23,4 @@ The optional Gemini API key (Laag 1) is entered in the UI and stored only in the
 
 ## Production deployment (`osint.pivotcrew.io`)
 See [deploy/DEPLOY.md](deploy/DEPLOY.md) for running behind Traefik + `oauth2-proxy` (`docker-compose.prod.yml`, `.env.prod.example`, `deploy/allowed-emails.txt.example`).
+
