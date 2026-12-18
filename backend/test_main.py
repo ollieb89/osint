@@ -1050,5 +1050,62 @@ def test_frontend_has_all_page_scan_buttons_and_progress_tracker():
         "btn-drive-sync",
         "drive-sync-progress-line",
         "ProgressTracker",
+        "gaps-scan-summary",
+        "kpi-last-check-badge",
     ):
         assert required_id in content, f"Missing UI element/tracker: {required_id}"
+
+
+def test_enriched_app_state_and_record_layer_status(monkeypatch):
+    import json
+    from datetime import datetime, timezone
+
+    # _record_layer_status happy path & silent error fallback
+    cur_rec = MagicMock()
+    conn_rec = MagicMock()
+    conn_rec.cursor.return_value = cur_rec
+    monkeypatch.setattr(main, "get_conn", lambda: conn_rec)
+    main._record_layer_status("gdelt", "OK", "10 artikelen, 2 nieuw", 10)
+    conn_rec.commit.assert_called_once()
+    cur_rec.close.assert_called_once()
+    conn_rec.close.assert_called_once()
+    args, _ = cur_rec.execute.call_args
+    assert args[1][0] == "layer_status_gdelt"
+    assert json.loads(args[1][1])["count"] == 10
+
+    monkeypatch.setattr(main, "get_conn", lambda: (_ for _ in ()).throw(RuntimeError("db down")))
+    main._record_layer_status("rss", "WARN", "fout", 0)  # must not raise
+
+    # Enriched GET /api/state combining persisted layer telemetry and DB fallbacks
+    now = datetime(2026, 12, 18, 1, 10, tzinfo=timezone.utc)
+    cur_st = MagicMock()
+    cur_st.fetchone.side_effect = [
+        {"value": "ROOD"},  # stoplicht
+        {"id": 8, "trigger_type": "MANUAL", "stoplicht_status": "ROOD", "ran_at": now, "summary": "Voltooid"},  # last_check
+        {"cnt": 49, "ts": now},  # drive docs fallback
+        {"cnt": 12, "ts": now},  # aviation count
+        {"title": "Corridor scan: 55 toestellen actief"},  # aviation latest title
+        {"total": 10, "closed": 1, "scanned": 10, "last_scanned_at": now},  # gaps summary
+        {"total_findings": 92, "new_findings": 14},  # findings summary
+        {"cnt": 4},  # vessels count
+    ]
+    cur_st.fetchall.side_effect = [
+        [{"key": "layer_status_gdelt", "value": json.dumps({"status": "OK", "detail": "8 artikelen", "count": 8, "checked_at": now.isoformat()})}],
+        [{"source": "RSS", "cnt": 35, "ts": now}],
+    ]
+    conn_st = MagicMock()
+    conn_st.cursor.return_value = cur_st
+    monkeypatch.setattr(main, "get_conn", lambda: conn_st)
+
+    client = TestClient(main.app)
+    resp = client.get("/api/state")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["stoplicht"] == "ROOD"
+    assert body["last_check"]["id"] == 8
+    assert body["layers"]["drive"]["count"] == 49 and body["layers"]["drive"]["status"] == "OK"
+    assert body["layers"]["gdelt"]["detail"] == "8 artikelen"
+    assert body["layers"]["rss"]["count"] == 35
+    assert body["layers"]["aviation"]["count"] == 12
+    assert body["gaps_summary"]["scanned"] == 10 and body["gaps_summary"]["total_findings"] == 92
+    assert body["vessels_count"] == 4

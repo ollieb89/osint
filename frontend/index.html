@@ -208,13 +208,13 @@
         <div class="bg-surface border border-borderSubtle rounded-xl p-4 flex flex-col justify-between">
           <div class="flex items-center justify-between">
             <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Stoplichtstatus</span>
-            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">CHECK #2</span>
+            <span id="kpi-stoplicht-badge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">LIVE</span>
           </div>
           <div class="mt-2 flex items-center gap-2">
             <span id="kpi-stoplicht-text" class="text-xl font-extrabold text-amber-400">ORANJE</span>
-            <span class="text-xs text-slate-400">Verhoogde Aandacht</span>
+            <span id="kpi-stoplicht-sub" class="text-xs text-slate-400">Verhoogde Aandacht</span>
           </div>
-          <p class="mt-1 text-[11px] text-slate-500">Geen directe ROOD-drempel buiten SL bereikt.</p>
+          <p id="kpi-stoplicht-note" class="mt-1 text-[11px] text-slate-500">Geen directe ROOD-drempel buiten SL bereikt.</p>
         </div>
 
         <div class="bg-surface border border-borderSubtle rounded-xl p-4 flex flex-col justify-between">
@@ -231,17 +231,17 @@
             <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Actieve Watchlist</span>
             <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">MULTI-DOMAIN</span>
           </div>
-          <div class="mt-2 font-mono text-lg font-bold text-white">4 Schepen <span class="text-slate-600">|</span> 6 Hubs <span class="text-slate-600">|</span> <span id="kpi-gaps-count" class="text-amber-300">10 Gaten</span></div>
-          <p class="mt-1 text-[11px] text-slate-500">RAPTOR, SERVAL, BLUE STAR, HELEN H + Tema/Duazon.</p>
+          <div class="mt-2 font-mono text-lg font-bold text-white"><span id="kpi-vessels-count">4 Schepen</span> <span class="text-slate-600">|</span> 6 Hubs <span class="text-slate-600">|</span> <span id="kpi-gaps-count" class="text-amber-300">10 Gaten</span></div>
+          <p id="kpi-watchlist-sub" class="mt-1 text-[11px] text-slate-500">RAPTOR, SERVAL, BLUE STAR, HELEN H + Tema/Duazon.</p>
         </div>
 
         <div class="bg-surface border border-borderSubtle rounded-xl p-4 flex flex-col justify-between">
           <div class="flex items-center justify-between">
             <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Laatste Check</span>
-            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">BASELINE</span>
+            <span id="kpi-last-check-badge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">LADEN...</span>
           </div>
-          <div id="kpi-last-check" class="mt-2 font-mono text-sm font-bold text-cyan-300">Check #2 — 17 dec 2026 20:27 CET</div>
-          <p class="mt-1 text-[11px] text-slate-500">19:27 UTC • Alle 4 pijlers geverifieerd.</p>
+          <div id="kpi-last-check" class="mt-2 font-mono text-sm font-bold text-cyan-300">Status laden...</div>
+          <p id="kpi-last-check-sub" class="mt-1 text-[11px] text-slate-500 truncate">Serverstatus wordt opgehaald...</p>
         </div>
       </div>
 
@@ -757,7 +757,8 @@
             </button>
             <div class="text-right">
               <div class="text-xs font-mono text-cyan-300 font-bold" id="gaps-progress-text">0 / 10 Gesloten (0%)</div>
-              <div class="w-44 h-2 bg-obsidian rounded-full overflow-hidden border border-borderSubtle mt-1">
+              <div id="gaps-scan-summary" class="text-[10px] font-mono text-slate-400">Scanstatus laden...</div>
+              <div class="w-44 h-2 bg-obsidian rounded-full overflow-hidden border border-borderSubtle mt-1 ml-auto">
                 <div id="gaps-progress-bar" class="h-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-300" style="width: 0%"></div>
               </div>
             </div>
@@ -1094,7 +1095,7 @@
                 <th class="py-2.5 px-4">Schip</th>
                 <th class="py-2.5 px-4">IMO / MMSI</th>
                 <th class="py-2.5 px-4">Vlag</th>
-                <th class="py-2.5 px-4">Laatste Positie &amp; Status (17 dec 2026)</th>
+                <th class="py-2.5 px-4">Laatste Positie &amp; Status (PostgreSQL)</th>
                 <th class="py-2.5 px-4">Admiralty</th>
                 <th class="py-2.5 px-4 text-right">Live OSINT Pivots</th>
               </tr>
@@ -2144,23 +2145,31 @@
       const dot = document.getElementById('stoplicht-dot');
       const label = document.getElementById('stoplicht-label');
       const kpiText = document.getElementById('kpi-stoplicht-text');
+      const kpiSub = document.getElementById('kpi-stoplicht-sub');
+      const kpiNote = document.getElementById('kpi-stoplicht-note');
       const cfg = {
         GROEN: {
           badge: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',
           dot: 'bg-emerald-400',
           text: 'GROEN — Baseline',
+          sub: 'Baseline',
+          note: 'Reguliere monitoring actief; geen verhoogde escalatie.',
           kpi: 'text-emerald-400'
         },
         ORANJE: {
           badge: 'bg-amber-500/15 border-amber-500/40 text-amber-300',
           dot: 'bg-amber-400',
           text: 'ORANJE — Verhoogde Aandacht',
+          sub: 'Verhoogde Aandacht',
+          note: 'Geen directe ROOD-drempel buiten SL bereikt.',
           kpi: 'text-amber-400'
         },
         ROOD: {
           badge: 'bg-rose-500/20 border-rose-500/60 text-rose-300',
           dot: 'bg-rose-500',
           text: 'ROOD — Meldingsdrempel Bereikt',
+          sub: 'Meldingsdrempel Bereikt',
+          note: 'Directe escalatie actief — verifieer spoor buiten Sierra Leone.',
           kpi: 'text-rose-400'
         }
       }[appState.stoplicht];
@@ -2170,6 +2179,8 @@
       label.textContent = cfg.text;
       kpiText.className = `text-xl font-extrabold ${cfg.kpi}`;
       kpiText.textContent = appState.stoplicht;
+      if (kpiSub) kpiSub.textContent = cfg.sub;
+      if (kpiNote) kpiNote.textContent = cfg.note;
     }
 
     // =========================================================================
@@ -2626,6 +2637,7 @@
           if (pollId) { clearInterval(pollId); pollId = null; }
         }
 
+        await loadStateFromServer();
         ProgressTracker.update(baseStep + 4, 'Browserlagen 0–4 worden parallel opgehaald...');
 
         let layerDone = 0;
@@ -2643,6 +2655,16 @@
           trackLayer('4 (OpenSky)', fetchLayer4OpenSky())
         ]);
 
+        applyServerLayerStatuses(lastServerState?.layers, {
+          onlyFallback: true,
+          browserOk: {
+            l1: r1.length > 0,
+            l2: r2.length > 0,
+            l3: r3.length > 0,
+            l4: r4.length > 0 && r4[0]?.source !== 'Laag 4 Fallback'
+          }
+        });
+
         const seenUrls = new Set();
         const combined = [...r0, ...r1, ...r2, ...r3, ...r4].filter(i => {
           if (!i.url) return true;
@@ -2657,7 +2679,7 @@
           lastLiveItems = combined;
         } else if (r0.length > 0) {
           badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
-          badge.textContent = `SERVER DB (${r0.length}) + BASELINE`;
+          badge.textContent = `SERVER LIVE (${r0.length} ITEMS)`;
           lastLiveItems = [
             ...r0,
             ...r4,
@@ -2674,9 +2696,7 @@
 
         runAutoCorrelator(lastLiveItems);
         renderLiveFeed(lastLiveItems);
-        await loadLogbookFromServer();
-        const kpiCheck = document.getElementById('kpi-last-check');
-        if (kpiCheck) kpiCheck.textContent = formatUtcNowShort();
+        await Promise.all([loadStateFromServer(), loadLogbookFromServer(), loadGapsFromServer(), loadDriveStatus()]);
 
         if (!nested) {
           ProgressTracker.finish(`OSINT-check voltooid: ${lastLiveItems.length} feed-items bijgewerkt.`, false, `${lastLiveItems.length} items`);
@@ -2854,15 +2874,137 @@
       };
     }
 
+    let lastServerState = null;
+
+    function formatShortUtcTime(isoStr) {
+      if (!isoStr) return '';
+      try {
+        const d = new Date(isoStr);
+        if (Number.isNaN(d.getTime())) return String(isoStr).substring(11, 16) + ' UTC';
+        return d.toISOString().substring(11, 16) + ' UTC';
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function formatCetTimestamp(isoStr) {
+      if (!isoStr) return '';
+      try {
+        const d = new Date(isoStr);
+        if (Number.isNaN(d.getTime())) return String(isoStr);
+        return d.toLocaleString('nl-NL', {
+          timeZone: 'Europe/Amsterdam',
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit'
+        }) + ' CET';
+      } catch (e) {
+        return String(isoStr);
+      }
+    }
+
+    function applyServerLayerStatuses(layers, opts = {}) {
+      if (!layers || typeof layers !== 'object') return;
+      const onlyFallback = Boolean(opts.onlyFallback);
+      const browserOk = opts.browserOk || {};
+
+      // Laag 1: Gemini Live or Server Drive docs index
+      if (!browserOk.l1 && layers.drive && (layers.drive.count > 0 || layers.drive.status !== 'IDLE')) {
+        const t = formatShortUtcTime(layers.drive.checked_at);
+        const stType = layers.drive.status === 'ERROR' ? 'err' : 'ok';
+        const stBadge = layers.drive.status === 'ERROR' ? 'SYNC FOUT' : 'SERVER DB';
+        setLayerStatus(1, stBadge, stType, `${layers.drive.count || 0} Drive docs${t ? ' (' + t + ')' : ''} • Gemini optioneel`);
+      }
+
+      // Laag 2..4: GDELT, Google News RSS, OpenSky
+      const mapping = [
+        { num: 2, key: 'gdelt', okKey: 'l2' },
+        { num: 3, key: 'rss', okKey: 'l3' },
+        { num: 4, key: 'aviation', okKey: 'l4' }
+      ];
+      mapping.forEach(({ num, key, okKey }) => {
+        if (onlyFallback && browserOk[okKey]) return;
+        const info = layers[key];
+        if (!info || (info.status === 'IDLE' && !info.count)) return;
+        const t = formatShortUtcTime(info.checked_at);
+        const suffix = t ? ` (${t})` : '';
+        if (info.status === 'OK' || (info.count > 0 && info.status !== 'ERROR')) {
+          setLayerStatus(num, 'SERVER OK', 'ok', `Server: ${info.detail || info.count}${suffix}`);
+        } else if (info.status === 'WARN' || info.status === 'ERROR') {
+          setLayerStatus(num, info.status === 'ERROR' ? 'FOUT' : 'SERVER WARN', info.status === 'ERROR' ? 'err' : 'warn', `${info.detail || 'Beperkt'}${suffix}`);
+        }
+      });
+    }
+
+    function applyServerStateToUi(st) {
+      if (!st || typeof st !== 'object') return;
+      const stoplichtBadge = document.getElementById('kpi-stoplicht-badge');
+      const lastCheckBadge = document.getElementById('kpi-last-check-badge');
+      const lastCheckEl = document.getElementById('kpi-last-check');
+      const lastCheckSub = document.getElementById('kpi-last-check-sub');
+      const vesselsCountEl = document.getElementById('kpi-vessels-count');
+      const watchlistSubEl = document.getElementById('kpi-watchlist-sub');
+
+      if (st.last_check) {
+        const lc = st.last_check;
+        const trig = String(lc.trigger_type || 'CHECK').toUpperCase();
+        if (stoplichtBadge && lc.id) stoplichtBadge.textContent = `CHECK #${lc.id}`;
+        if (lastCheckBadge) {
+          lastCheckBadge.className = 'text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+          lastCheckBadge.textContent = `${trig} #${lc.id || '—'}`;
+        }
+        if (lastCheckEl) lastCheckEl.textContent = formatCetTimestamp(lc.ran_at) || formatShortUtcTime(lc.ran_at);
+        if (lastCheckSub) {
+          const utcTime = formatShortUtcTime(lc.ran_at);
+          lastCheckSub.textContent = `${utcTime ? utcTime + ' • ' : ''}${lc.summary || 'Geverifieerd'}`;
+        }
+      } else if (st.gaps_summary?.last_scanned_at) {
+        if (lastCheckBadge) lastCheckBadge.textContent = 'GAT-SCAN';
+        if (lastCheckEl) lastCheckEl.textContent = formatCetTimestamp(st.gaps_summary.last_scanned_at);
+        if (lastCheckSub) lastCheckSub.textContent = `${st.gaps_summary.scanned}/${st.gaps_summary.total} gaten gescand`;
+      }
+
+      if (vesselsCountEl && typeof st.vessels_count === 'number') {
+        vesselsCountEl.textContent = `${st.vessels_count} Schepen`;
+      }
+      if (watchlistSubEl && st.gaps_summary) {
+        const gs = st.gaps_summary;
+        watchlistSubEl.textContent = `${gs.scanned}/${gs.total} gaten gescand • ${gs.total_findings} treffers (${gs.new_findings} nieuw)`;
+      }
+
+      if (st.layers) {
+        applyServerLayerStatuses(st.layers, { onlyFallback: false });
+      }
+    }
+
     async function loadStateFromServer() {
       try {
         const res = await fetchWithTimeout('/api/state', {}, 5000);
         if (!res.ok) return;
         const st = await res.json();
+        lastServerState = st;
         if (st.stoplicht) {
           appState.stoplicht = st.stoplicht;
           saveState();
           renderStoplicht();
+        }
+        applyServerStateToUi(st);
+      } catch (e) {}
+    }
+
+    async function loadInitialLiveFeed() {
+      try {
+        const items = await fetchLayer0Server();
+        if (items.length > 0) {
+          lastLiveItems = items;
+          const badge = document.getElementById('live-feed-badge');
+          if (badge) {
+            badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+            badge.textContent = `SERVER LIVE (${items.length} ITEMS)`;
+          }
+          runAutoCorrelator(items);
+          renderLiveFeed(items);
         }
       } catch (e) {}
     }
@@ -3022,7 +3164,7 @@
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
         ProgressTracker.update(1, `Treffers verwerkt (${body.drive_hits} Drive, ${body.live_hits} live), vernieuwen...`);
-        await loadGapsFromServer();
+        await Promise.all([loadGapsFromServer(), loadStateFromServer()]);
         ProgressTracker.finish(`Gat #${id} gescand: ${body.new_findings} nieuwe treffers.`, false, `${body.drive_hits} Drive • ${body.live_hits} live`);
         showToast(`Gat #${id}: ${body.new_findings} nieuwe treffers (${body.drive_hits} Drive, ${body.live_hits} live).`, body.new_findings > 0 ? 'success' : 'info');
       } catch (err) {
@@ -3083,8 +3225,9 @@
             setButtonBusy(`btn-scan-gap-${g.id}`, false);
           }
           ProgressTracker.update(i + 1, `Gat #${g.id} afgerond (${scannedCount}/${openGaps.length})`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
+          await loadGapsFromServer();
         }
-        await loadGapsFromServer();
+        await Promise.all([loadGapsFromServer(), loadStateFromServer()]);
         const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
         const errNote = errorCount ? ` • ${errorCount} fout(en)` : '';
         ProgressTracker.finish(`Scan klaar${stoppedNote}: ${scannedCount}/${openGaps.length} gaten, ${totalNew} nieuwe treffers${errNote}.`, errorCount > 0 && scannedCount === 0, `${totalDrive} Drive • ${totalLive} live`);
@@ -3177,8 +3320,9 @@
             errors++;
           }
           ProgressTracker.update(i + 1, `Gat #${gid} klaar`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
+          await loadGapsFromServer();
         }
-        await loadGapsFromServer();
+        await Promise.all([loadGapsFromServer(), loadStateFromServer()]);
         const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
         ProgressTracker.finish(`Tema-scan klaar${stoppedNote}: ${done}/${temaGapIds.length} dossiers, ${totalNew} nieuwe treffers.`, errors > 0 && done === 0, `${totalDrive} Drive • ${totalLive} live`);
         showToast(`Tema-scan klaar${stoppedNote}: ${totalNew} nieuwe treffers (${totalDrive} Drive, ${totalLive} live).`, errors ? 'warn' : 'success');
@@ -3249,9 +3393,10 @@
             errors++;
           }
           ProgressTracker.update(2 + i, `Gat #${gid} klaar`, `${totalNew} nieuw • ${totalDrive} Drive • ${totalLive} live`);
+          await loadGapsFromServer();
         }
 
-        await Promise.all([loadVesselsFromServer(), loadGapsFromServer()]);
+        await Promise.all([loadVesselsFromServer(), loadGapsFromServer(), loadStateFromServer()]);
         const stoppedNote = ProgressTracker.isCancelled() ? ' (afgebroken door gebruiker)' : '';
         ProgressTracker.finish(`Maritieme & luchtvaartscan klaar${stoppedNote}: ${totalNew} nieuwe treffers.`, errors > 0 && totalNew === 0, `${totalDrive} Drive • ${totalLive} live`);
         showToast(`Maritieme & luchtvaartscan voltooid${stoppedNote} (${totalNew} nieuwe treffers).`, errors ? 'warn' : 'success');
@@ -3369,10 +3514,23 @@
       const closed = appState.gaps.filter(g => g.status === 'Gesloten').length;
       const total = appState.gaps.length;
       const pct = total ? Math.round((closed / total) * 100) : 0;
+      const scannedCount = appState.gaps.filter(g => Boolean(g.last_scanned_at)).length;
+      const totalFindings = appState.gaps.reduce((acc, g) => acc + (Array.isArray(g.findings) ? g.findings.length : 0), 0);
+      const totalNew = appState.gaps.reduce((acc, g) => acc + Number(g.new_count || 0), 0);
+      let newestScan = '';
+      appState.gaps.forEach(g => {
+        if (g.last_scanned_at && String(g.last_scanned_at) > newestScan) newestScan = String(g.last_scanned_at);
+      });
+      const scanTimeStr = newestScan ? formatShortUtcTime(newestScan) : 'nog nooit';
+
       document.getElementById('gaps-progress-text').textContent = `${closed} / ${total} Gesloten (${pct}%)`;
       document.getElementById('gaps-progress-bar').style.width = `${pct}%`;
       document.getElementById('nav-gaps-badge').textContent = total - closed;
       document.getElementById('kpi-gaps-count').textContent = `${total - closed} Gaten`;
+      const scanSummaryEl = document.getElementById('gaps-scan-summary');
+      if (scanSummaryEl) {
+        scanSummaryEl.textContent = `${scannedCount}/${total} Gescand • ${totalFindings} treffers (${totalNew} NIEUW) • Laatste: ${scanTimeStr}`;
+      }
     }
 
     function renderGaps() {
@@ -3386,6 +3544,7 @@
         const queriesStr = Array.isArray(g.scan_queries) ? g.scan_queries.join(', ') : '';
         const findings = Array.isArray(g.findings) ? g.findings : [];
         const newCount = Number(g.new_count || 0);
+        const lastScanShort = g.last_scanned_at ? formatShortUtcTime(g.last_scanned_at) : '';
         const lastScan = g.last_scanned_at ? String(g.last_scanned_at).substring(0, 16).replace('T', ' ') + ' UTC' : 'Nog niet gescand';
         const pivots = Array.isArray(g.pivots) ? g.pivots : [];
         return `
@@ -3395,6 +3554,9 @@
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-mono text-xs font-bold text-slate-500">#${Number(g.id)}</span>
                 <span class="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${prioColors[g.priority] || ''}">${escapeHtml(g.priority)}</span>
+                ${lastScanShort
+                  ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">GESCAND ${escapeHtml(lastScanShort)} • ${findings.length} treffers</span>`
+                  : `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-borderSubtle">NIET GESCAND</span>`}
                 ${newCount > 0 ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">${newCount} NIEUW</span>` : ''}
               </div>
               <div class="flex items-center gap-1.5">
@@ -4268,6 +4430,7 @@ Gebruik exact dit JSON-formaat (alleen JSON, zonder extra tekst):
       setInterval(updateClocks, 1000);
       renderAll();
       loadOperationalStateFromServer();
+      loadInitialLiveFeed();
       loadDriveStatus();
       loadDocumentsFromServer();
       loadDossierFromServer();
