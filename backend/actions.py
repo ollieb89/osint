@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from typing import Any
+import unicodedata
 from urllib.parse import quote_plus
 
 import feedparser
@@ -62,6 +63,7 @@ TARGET_KEYWORDS: tuple[str, ...] = (
 )
 
 REGIONAL_CACHE_LOCK = threading.Lock()
+REGIONAL_FETCH_LOCK = threading.Lock()
 REGIONAL_CACHE: dict[str, Any] = {"ts": 0.0, "entries": []}
 _REGIONAL_TTL = 600.0
 
@@ -70,6 +72,16 @@ GDELT_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _GDELT_TTL = 300.0
 _GDELT_LAST_CALL = 0.0
 _STOPWORDS = {"the", "and", "for", "with", "van", "der", "het", "een", "ltd", "inc", "port", "court"}
+
+
+def _normalize_ascii_lower(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", str(text or ""))
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+
+
+_KEYWORD_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(rf"\b{re.escape(_normalize_ascii_lower(kw))}\b") for kw in TARGET_KEYWORDS
+)
 
 
 class _TelegramTokenRedactingFilter(logging.Filter):
@@ -334,7 +346,8 @@ def _extract_alnum_tokens(query: str, min_len: int = 3, max_tokens: int = 8) -> 
     """Extract clean ASCII alphanumeric tokens safe for PostgreSQL to_tsquery."""
     tokens: list[str] = []
     seen: set[str] = set()
-    for raw in re.findall(r"[0-9a-zA-Z]+", (query or "").lower()):
+    norm = _normalize_ascii_lower(query)
+    for raw in re.findall(r"[0-9a-z]+", norm):
         if len(raw) < min_len or raw in _STOPWORDS or raw in seen:
             continue
         seen.add(raw)
@@ -347,8 +360,8 @@ def _extract_alnum_tokens(query: str, min_len: int = 3, max_tokens: int = 8) -> 
 def score_finding_relevance(
     gap_title: str, queries: list[str], title: str, snippet: str
 ) -> int:
-    """Compute a 0-100 relevance score using query token overlap and watchlist keywords."""
-    hay = f"{title} {snippet}".lower()
+    """Compute a 0-100 relevance score using word-boundary query token overlap and watchlist keywords."""
+    hay = _normalize_ascii_lower(f"{title} {snippet}")
     query_tokens: list[str] = []
     seen: set[str] = set()
     for text in [gap_title, *queries]:
@@ -357,8 +370,8 @@ def score_finding_relevance(
                 seen.add(tok)
                 query_tokens.append(tok)
 
-    q_matches = sum(1 for tok in query_tokens if tok in hay)
-    k_matches = sum(1 for kw in TARGET_KEYWORDS if kw in hay)
+    q_matches = sum(1 for tok in query_tokens if re.search(rf"\b{re.escape(tok)}\b", hay))
+    k_matches = sum(1 for pat in _KEYWORD_PATTERNS if pat.search(hay))
     return min(100, min(50, q_matches * 25) + min(50, k_matches * 25))
 
 
@@ -422,11 +435,10 @@ def search_drive_for_query(cur, query: str, limit: int = 5) -> list[dict[str, An
 
 
 def fetch_regional_feeds(client: httpx.Client, force: bool = False) -> list[dict[str, str]]:
-    """Fetch and 10-minute cache verified NL & West-Africa news RSS feeds in parallel."""
-    now = time.monotonic()
+    """Fetch and 10-minute cache verified NL & West-Africa news RSS feeds in parallel without stampede."""
     with REGIONAL_CACHE_LOCK:
         cached = REGIONAL_CACHE.get("entries") or []
-        if not force and cached and (now - float(REGIONAL_CACHE.get("ts") or 0.0)) < _REGIONAL_TTL:
+        if not force and cached and (time.monotonic() - float(REGIONAL_CACHE.get("ts") or 0.0)) < _REGIONAL_TTL:
             return list(cached)
 
     def _fetch_one(source_name: str, feed_url: str) -> list[dict[str, str]]:
@@ -454,20 +466,26 @@ def fetch_regional_feeds(client: httpx.Client, force: bool = False) -> list[dict
             )
         return rows
 
-    all_entries: list[dict[str, str]] = []
-    with ThreadPoolExecutor(max_workers=len(REGIONAL_FEEDS)) as pool:
-        futures = [pool.submit(_fetch_one, name, url) for name, url in REGIONAL_FEEDS]
-        for fut in as_completed(futures):
-            try:
-                all_entries.extend(fut.result())
-            except Exception:
-                pass
-
-    if all_entries:
+    with REGIONAL_FETCH_LOCK:
         with REGIONAL_CACHE_LOCK:
-            REGIONAL_CACHE["ts"] = time.monotonic()
-            REGIONAL_CACHE["entries"] = list(all_entries)
-    return all_entries
+            cached = REGIONAL_CACHE.get("entries") or []
+            if not force and cached and (time.monotonic() - float(REGIONAL_CACHE.get("ts") or 0.0)) < _REGIONAL_TTL:
+                return list(cached)
+
+        all_entries: list[dict[str, str]] = []
+        with ThreadPoolExecutor(max_workers=len(REGIONAL_FEEDS)) as pool:
+            futures = [pool.submit(_fetch_one, name, url) for name, url in REGIONAL_FEEDS]
+            for fut in as_completed(futures):
+                try:
+                    all_entries.extend(fut.result())
+                except Exception:
+                    pass
+
+        if all_entries:
+            with REGIONAL_CACHE_LOCK:
+                REGIONAL_CACHE["ts"] = time.monotonic()
+                REGIONAL_CACHE["entries"] = list(all_entries)
+        return all_entries
 
 
 def search_regional_feeds_for_query(
@@ -480,10 +498,11 @@ def search_regional_feeds_for_query(
     entries = fetch_regional_feeds(client)
     scored: list[tuple[int, dict[str, Any]]] = []
     tokens = _extract_alnum_tokens(clean_q, min_len=3, max_tokens=10)
+    tok_patterns = [re.compile(rf"\b{re.escape(tok)}\b") for tok in tokens]
     for ent in entries:
-        low = ent["title"].lower()
-        q_hits = sum(1 for tok in tokens if tok in low)
-        k_hits = sum(1 for kw in TARGET_KEYWORDS if kw in low)
+        low = _normalize_ascii_lower(ent["title"])
+        q_hits = sum(1 for pat in tok_patterns if pat.search(low))
+        k_hits = sum(1 for pat in _KEYWORD_PATTERNS if pat.search(low))
         if q_hits == 0 and k_hits < 2:
             continue
         score = q_hits * 30 + k_hits * 20
@@ -507,21 +526,23 @@ def search_regional_feeds_for_query(
 def fetch_gdelt_for_query(
     client: httpx.Client, query: str, limit: int = 5
 ) -> list[dict[str, Any]]:
-    """Query GDELT 2.0 doc API with 5-minute TTL cache and 1.2s rate-limit pacing."""
+    """Query GDELT 2.0 doc API with 5-minute TTL cache and non-blocking rate-limit slot reservation."""
     global _GDELT_LAST_CALL
     clean_q = (query or "").strip()
     if not clean_q:
         return []
     cache_key = f"{clean_q.lower()}|{limit}"
-    now = time.monotonic()
+    sleep_for = 0.0
     with GDELT_CACHE_LOCK:
+        now = time.monotonic()
         cached = GDELT_CACHE.get(cache_key)
         if cached and (now - cached[0]) < _GDELT_TTL:
             return list(cached[1])
-        wait_s = 1.2 - (now - _GDELT_LAST_CALL)
-        if wait_s > 0:
-            time.sleep(min(wait_s, 1.2))
-        _GDELT_LAST_CALL = time.monotonic()
+        slot = max(now, _GDELT_LAST_CALL + 1.2)
+        sleep_for = max(0.0, slot - now)
+        _GDELT_LAST_CALL = slot
+    if sleep_for > 0:
+        time.sleep(min(sleep_for, 3.6))
 
     try:
         resp = client.get(

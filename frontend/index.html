@@ -2092,12 +2092,19 @@
     }
 
     let tab7Loaded = false;
+    let tab7Loading = false;
 
-    function ensureTab7Loaded() {
-      if (tab7Loaded) return;
-      tab7Loaded = true;
-      loadDocumentsFromServer();
-      loadDossierFromServer();
+    async function ensureTab7Loaded() {
+      if (tab7Loaded || tab7Loading) return;
+      tab7Loading = true;
+      try {
+        await Promise.all([loadDocumentsFromServer(), loadDossierFromServer()]);
+        if (driveDocsState.documents.length > 0 || dossierState.items.length > 0 || driveDocsState.total > 0 || dossierState.total > 0) {
+          tab7Loaded = true;
+        }
+      } finally {
+        tab7Loading = false;
+      }
     }
 
     function switchTab(tabId) {
@@ -2633,6 +2640,7 @@
           }
         }, 500);
 
+        let serverConflict = false;
         try {
           const srvRes = await fetchWithTimeout('/api/run-check', { method: 'POST' }, 60000);
           if (srvRes.ok) {
@@ -2641,14 +2649,28 @@
             logConsole(`Server-side OSINT-check voltooid (${(srvData.jobs || []).join(', ')}).`, 'OK');
           } else if (srvRes.status === 409) {
             serverOk = true;
-            logConsole('Server-side OSINT-check draait al; live status wordt opgehaald.', 'WARN');
+            serverConflict = true;
+            logConsole('Server-side OSINT-check draait al; live voortgang wordt gevolgd.', 'WARN');
           }
         } catch (e) {
           logConsole('Server-side /api/run-check niet bereikbaar; browser-proxies worden gestart.', 'WARN');
-        } finally {
-          pollStopped = true;
-          if (pollId) { clearInterval(pollId); pollId = null; }
         }
+
+        if (serverConflict) {
+          for (let w = 0; w < 24; w++) {
+            await new Promise(r => setTimeout(r, 500));
+            try {
+              const pRes = await fetchWithTimeout('/api/run-check/progress', {}, 3000);
+              if (!pRes.ok) break;
+              const p = await pRes.json();
+              if (!p.running) break;
+            } catch (e) {
+              break;
+            }
+          }
+        }
+        pollStopped = true;
+        if (pollId) { clearInterval(pollId); pollId = null; }
 
         let r0 = [], r1 = [], r2 = [], r3 = [], r4 = [];
         if (serverOk) {
@@ -2659,10 +2681,6 @@
           });
           const p1 = appState.geminiApiKey ? fetchLayer1Gemini() : (setLayerStatus(1, 'OVERGESLAGEN', 'skip', 'Geen API-sleutel (zie Instellingen)'), Promise.resolve([]));
           [r0, r1] = await Promise.all([p0, p1]);
-          await loadStateFromServer({
-            onlyFallback: true,
-            browserOk: { l1: r1.length > 0, l2: false, l3: false, l4: false }
-          });
         } else {
           ProgressTracker.update(baseStep + 4, 'Offline fallback: browserlagen 0–4 ophalen...', '', baseStep + 9);
           let layerDone = 0;
@@ -2687,10 +2705,6 @@
           l3: r3.length > 0,
           l4: r4.length > 0 && r4[0]?.source !== 'Laag 4 Fallback'
         };
-        applyServerLayerStatuses(lastServerState?.layers, {
-          onlyFallback: true,
-          browserOk
-        });
 
         const seenUrls = new Set();
         const combined = [...r0, ...r1, ...r2, ...r3, ...r4].filter(i => {

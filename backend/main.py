@@ -142,13 +142,17 @@ class _PooledConnection:
         if self._released:
             return
         self._released = True
+        rollback_failed = False
         try:
             if not getattr(self._raw, "closed", 0):
                 self._raw.rollback()
         except Exception:
-            pass
+            rollback_failed = True
         try:
-            self._pool.putconn(self._raw, close=bool(getattr(self._raw, "closed", 0)))
+            self._pool.putconn(
+                self._raw,
+                close=rollback_failed or bool(getattr(self._raw, "closed", 0)),
+            )
         except Exception:
             pass
 
@@ -163,7 +167,7 @@ def _get_pool() -> ThreadedConnectionPool:
             if _DB_POOL is None:
                 _DB_POOL = ThreadedConnectionPool(
                     minconn=2,
-                    maxconn=12,
+                    maxconn=16,
                     dsn=DATABASE_URL,
                     cursor_factory=RealDictCursor,
                 )
@@ -183,7 +187,13 @@ def close_db_pool() -> None:
 
 def get_conn():
     pool = _get_pool()
-    return _PooledConnection(pool, pool.getconn())
+    for attempt in range(15):
+        try:
+            return _PooledConnection(pool, pool.getconn())
+        except psycopg2.pool.PoolError:
+            if attempt >= 14:
+                raise
+            time.sleep(0.1)
 
 
 def _record_layer_status(layer: str, status: str, detail: str, count: int = 0) -> None:
@@ -273,7 +283,10 @@ def cron_fetch_news() -> bool:
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}")
         feed = feedparser.parse(resp.text)
-        return [("RSS", getattr(entry, "title", None), getattr(entry, "link", None)) for entry in list(feed.entries[:5])]
+        return [
+            ("RSS", getattr(entry, "title", None), dossier.sanitize_url(getattr(entry, "link", None)))
+            for entry in list(feed.entries[:5])
+        ]
 
     with httpx.Client(follow_redirects=True, timeout=8) as client:
         with ThreadPoolExecutor(max_workers=6) as pool:
@@ -409,20 +422,24 @@ def cron_fetch_aviation() -> bool:
         sev = "ORANJE" if flagged else "GROEN"
         total_ac = len(dedup)
         summary = f"adsb.lol 5-hubs: {total_ac} toestellen" + (f" [ALERT {', '.join(flagged)}]" if flagged else "")
-        conn = get_conn()
         try:
-            cur = conn.cursor()
+            conn = get_conn()
             try:
-                cur.execute(
-                    """INSERT INTO osint_events (source, category, title, raw_payload, severity)
-                       VALUES (%s, %s, %s, %s, %s)""",
-                    ("ADSB.LOL", "AVIATION", summary, json.dumps({"count": total_ac, "hubs_ok": hub_ok, "flagged": flagged, "samples": samples}), sev),
-                )
-                conn.commit()
+                cur = conn.cursor()
+                try:
+                    cur.execute(
+                        """INSERT INTO osint_events (source, category, title, raw_payload, severity)
+                           VALUES (%s, %s, %s, %s, %s)""",
+                        ("ADSB.LOL", "AVIATION", summary, json.dumps({"count": total_ac, "hubs_ok": hub_ok, "flagged": flagged, "samples": samples}), sev),
+                    )
+                    conn.commit()
+                finally:
+                    cur.close()
             finally:
-                cur.close()
-        finally:
-            conn.close()
+                conn.close()
+        except Exception as exc:
+            _record_layer_status("aviation", "WARN", f"adsb.lol DB fout ({type(exc).__name__})", 0)
+            return False
         _record_layer_status("aviation", "OK", f"adsb.lol: {total_ac} toestellen ({hub_ok}/5 hubs)", total_ac)
         if flagged:
             send_alert(f"[ORANJE] Luchtvaart WATCHLIST hit ({', '.join(flagged)}) op West-Afrika corridor!")
@@ -794,26 +811,24 @@ def manual_check(jobs: str | None = None):
             step=0,
             total_steps=total_steps,
             percent=0,
-            current_job=", ".join(selected_names),
+            current_job=selected_names[0] if selected_names else "",
             jobs_completed=[],
         )
         done_count = 0
-        completed_so_far: list[str] = []
         with ThreadPoolExecutor(max_workers=min(4, max(1, total_steps))) as pool:
             futs = [pool.submit(_run_job_in_worker, name) for name in selected_names]
             for fut in as_completed(futs):
                 jname, ok = fut.result()
                 results_by_name[jname] = ok
                 done_count += 1
-                if ok:
-                    completed_so_far.append(jname)
+                remaining = [n for n in selected_names if n not in results_by_name]
                 _update_progress(
                     RUN_CHECK_PROGRESS,
                     running=(done_count < total_steps),
                     step=done_count,
                     total_steps=total_steps,
                     percent=int((done_count / max(1, total_steps)) * 100),
-                    current_job="" if done_count == total_steps else jname,
+                    current_job=remaining[0] if remaining else "",
                     jobs_completed=[n for n in selected_names if results_by_name.get(n) is True],
                 )
         jobs_ran = [n for n in selected_names if results_by_name.get(n) is True]

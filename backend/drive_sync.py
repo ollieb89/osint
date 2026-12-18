@@ -331,54 +331,78 @@ def sync_drive_to_db(
         removed = 0
         errors: list[str] = []
 
-        conn = get_conn()
+        # Phase 1: Short DB read for existing file timestamps, closed before HTTP downloads
+        conn_read = get_conn()
         try:
-            cur = conn.cursor()
+            cur_read = conn_read.cursor()
             try:
-                cur.execute("SELECT drive_file_id, drive_modified_time FROM dossier_documents")
-                existing_rows = cur.fetchall()
+                cur_read.execute("SELECT drive_file_id, drive_modified_time FROM dossier_documents")
+                existing_rows = cur_read.fetchall()
                 existing_map = {
                     r["drive_file_id"]: _parse_iso_dt(r["drive_modified_time"])
                     for r in existing_rows
                 }
+                conn_read.commit()
+            finally:
+                cur_read.close()
+        finally:
+            conn_read.close()
 
-                # Prepare metadata and concurrently prefetch updated/new files when using our own httpx.Client
-                parsed_metas: list[tuple[dict[str, Any], str, str, str, str, str | None, int, Any, bool]] = []
-                to_fetch: list[tuple[str, str, dict[str, Any]]] = []
-                for meta in files:
-                    fid = _clean_text(str(meta["id"]))
-                    name = _clean_text(str(meta.get("name") or "Naamloos")) or "Naamloos"
-                    mime = _clean_text(str(meta.get("mimeType") or ""))
-                    folder_path = _clean_text(str(meta.get("folder_path") or ""))
-                    category = category_from_folder_path(folder_path)
-                    raw_link = dossier.sanitize_url(meta.get("webViewLink"))
-                    link = _clean_text(raw_link) if raw_link else None
-                    size = int(meta.get("size") or 0)
-                    mod_dt = _parse_iso_dt(meta.get("modifiedTime"))
-                    skip = bool(not force and fid in existing_map and mod_dt is not None and existing_map[fid] == mod_dt)
-                    parsed_metas.append((meta, fid, name, mime, folder_path, link, size, mod_dt, skip))
-                    if not skip:
-                        to_fetch.append((fid, name, meta))
+        # Phase 2: Prepare metadata & concurrently download/extract new/changed files (zero DB locks held)
+        parsed_metas: list[tuple[dict[str, Any], str, str, str, str, str | None, int, Any, bool]] = []
+        to_fetch: list[tuple[str, str, dict[str, Any]]] = []
+        seen_ids: set[str] = set()
+        for meta in files:
+            fid = _clean_text(str(meta["id"]))
+            seen_ids.add(fid)
+            name = _clean_text(str(meta.get("name") or "Naamloos")) or "Naamloos"
+            mime = _clean_text(str(meta.get("mimeType") or ""))
+            folder_path = _clean_text(str(meta.get("folder_path") or ""))
+            raw_link = dossier.sanitize_url(meta.get("webViewLink"))
+            link = _clean_text(raw_link) if raw_link else None
+            size = int(meta.get("size") or 0)
+            mod_dt = _parse_iso_dt(meta.get("modifiedTime"))
+            skip = bool(not force and fid in existing_map and mod_dt is not None and existing_map[fid] == mod_dt)
+            parsed_metas.append((meta, fid, name, mime, folder_path, link, size, mod_dt, skip))
+            if not skip:
+                to_fetch.append((fid, name, meta))
 
-                prefetched_ok: dict[str, tuple[str, int]] = {}
-                prefetched_err: dict[str, Exception] = {}
-                if own_client and len(to_fetch) > 1:
-                    with ThreadPoolExecutor(max_workers=4) as pool:
-                        futs = {
-                            pool.submit(fetch_file_text, client, headers, m): (fid, name)
-                            for fid, name, m in to_fetch
-                        }
-                        for fut in as_completed(futs):
-                            fid, _ = futs[fut]
-                            try:
-                                prefetched_ok[fid] = fut.result()
-                            except Exception as exc:
-                                prefetched_err[fid] = exc
+        prefetched_ok: dict[str, tuple[str, int]] = {}
+        prefetched_err: dict[str, Exception] = {}
+        if own_client and len(to_fetch) > 1:
+            skipped_cnt = file_total - len(to_fetch)
+            done_fetch = 0
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futs = {
+                    pool.submit(fetch_file_text, client, headers, m): (fid, name)
+                    for fid, name, m in to_fetch
+                }
+                for fut in as_completed(futs):
+                    fid, fname = futs[fut]
+                    done_fetch += 1
+                    try:
+                        prefetched_ok[fid] = fut.result()
+                    except Exception as exc:
+                        prefetched_err[fid] = exc
+                    _emit_progress(
+                        progress_cb,
+                        phase="syncing",
+                        processed=min(file_total, skipped_cnt + done_fetch),
+                        total=file_total,
+                        current_file=fname,
+                        synced=synced,
+                        unchanged=skipped_cnt,
+                        removed=0,
+                        errors=len(prefetched_err),
+                    )
 
-                seen_ids: set[str] = set()
+        # Phase 3: Short DB write transaction for upserts & stale cleanup
+        conn = get_conn()
+        try:
+            cur = conn.cursor()
+            try:
                 for idx, (meta, fid, name, mime, folder_path, link, size, mod_dt, skip) in enumerate(parsed_metas, start=1):
                     category = category_from_folder_path(folder_path)
-                    seen_ids.add(fid)
 
                     _emit_progress(
                         progress_cb,

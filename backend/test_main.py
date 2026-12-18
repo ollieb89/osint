@@ -474,9 +474,9 @@ def test_sync_drive_to_db_incremental_and_safe_cleanup(tmp_path, monkeypatch):
     res = drive_sync.sync_drive_to_db(lambda: fake_conn, "folder123", str(sa_file), force=False)
     assert res == {"status": "ok", "synced": 1, "unchanged": 1, "removed": 1, "errors": [], "total": 2}
     assert fetched_ids == ["f_new"]
-    fake_conn.commit.assert_called_once()
-    fake_cur.close.assert_called_once()
-    fake_conn.close.assert_called_once()
+    assert fake_conn.commit.call_count == 2
+    assert fake_cur.close.call_count == 2
+    assert fake_conn.close.call_count == 2
 
     # When hit_limit=True or per-file errors occur, stale rows must NOT be deleted
     monkeypatch.setattr(
@@ -648,6 +648,7 @@ def test_actions_scan_gap_in_db_and_alerts_after_commit(monkeypatch):
 
     monkeypatch.setattr(actions, "fetch_gdelt_for_query", fake_gdelt)
     monkeypatch.setattr(actions, "fetch_rss_for_query", lambda client, q, limit=4: [])
+    monkeypatch.setattr(actions, "search_regional_feeds_for_query", lambda client, q, limit=4: [])
 
     fake_cur = MagicMock()
     fake_cur.fetchone.side_effect = [
@@ -1323,3 +1324,222 @@ def test_adsb_lol_multi_hub_flagging_and_parallel_manual_check(monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["jobs"] == ["aviation", "news", "gdelt"]
     assert ctx_seen == {"aviation": True, "news": True, "gdelt": True}
+
+
+def test_pooled_connection_lifecycle_and_rollback_close(monkeypatch):
+    # Healthy raw connection returns cleanly with close=False; double close is idempotent.
+    raw_ok = MagicMock()
+    raw_ok.closed = 0
+    pool = MagicMock()
+    wrapped_ok = main._PooledConnection(pool, raw_ok)
+    wrapped_ok.close()
+    wrapped_ok.close()
+    raw_ok.rollback.assert_called_once()
+    pool.putconn.assert_called_once_with(raw_ok, close=False)
+
+    # Failing rollback marks connection broken -> putconn(..., close=True)
+    raw_bad = MagicMock()
+    raw_bad.closed = 0
+    raw_bad.rollback.side_effect = RuntimeError("broken socket")
+    pool2 = MagicMock()
+    wrapped_bad = main._PooledConnection(pool2, raw_bad)
+    wrapped_bad.close()
+    pool2.putconn.assert_called_once_with(raw_bad, close=True)
+
+    # _get_pool / close_db_pool initialization & teardown
+    created_pools = []
+
+    class FakePool:
+        def __init__(self, minconn, maxconn, dsn, cursor_factory=None):
+            self.closed_all = False
+            created_pools.append(self)
+
+        def closeall(self):
+            self.closed_all = True
+
+    monkeypatch.setattr(main, "_DB_POOL", None)
+    monkeypatch.setattr(main, "ThreadedConnectionPool", FakePool)
+    p1 = main._get_pool()
+    p2 = main._get_pool()
+    assert p1 is p2 and len(created_pools) == 1
+    main.close_db_pool()
+    assert created_pools[0].closed_all is True
+    assert main._DB_POOL is None
+
+
+def test_drive_sync_phased_concurrent_and_error_isolation(monkeypatch, tmp_path):
+    import drive_sync
+
+    sa_file = tmp_path / "sa.json"
+    sa_file.write_text("{}", encoding="utf-8")
+
+    timeline = []
+    files_meta = [
+        {"id": "f1", "name": "ok.txt", "mimeType": "text/plain", "size": "12", "modifiedTime": "2026-01-02T00:00:00Z"},
+        {"id": "f2", "name": "fail.txt", "mimeType": "text/plain", "size": "12", "modifiedTime": "2026-01-02T00:00:00Z"},
+    ]
+
+    cur1 = MagicMock()
+    cur1.fetchall.side_effect = lambda: (timeline.append("phase1_read"), [])[1]
+    conn1 = MagicMock()
+    conn1.cursor.return_value = cur1
+    conn1.close.side_effect = lambda: timeline.append("phase1_close")
+
+    cur3 = MagicMock()
+    cur3.fetchall.return_value = []
+    cur3.fetchone.return_value = {"total": 1}
+    conn3 = MagicMock()
+    conn3.cursor.return_value = cur3
+    conn_iter = iter([conn1, conn3])
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    def fake_fetch(client, headers, meta):
+        timeline.append(f"fetch_{meta['id']}")
+        if meta["id"] == "f2":
+            raise RuntimeError("boom download")
+        return ("tekst uit ok", 1)
+
+    monkeypatch.setattr(drive_sync, "get_access_token", lambda p: "tok")
+    monkeypatch.setattr(drive_sync, "list_drive_files_recursive", lambda c, h, fid: (files_meta, False))
+    monkeypatch.setattr(drive_sync, "fetch_file_text", fake_fetch)
+    monkeypatch.setattr(drive_sync.httpx, "Client", FakeClient)
+
+    progress_events = []
+    res = drive_sync.sync_drive_to_db(
+        lambda: next(conn_iter),
+        "folder123",
+        str(sa_file),
+        http_client=None,
+        progress_cb=lambda info: progress_events.append(dict(info)),
+    )
+    # Phase 1 DB read & close finished BEFORE Phase 2 concurrent fetches started
+    assert timeline.index("phase1_close") < timeline.index("fetch_f1")
+    assert timeline.index("phase1_close") < timeline.index("fetch_f2")
+    assert res["synced"] == 1
+    assert len(res["errors"]) == 1 and "fail.txt" in res["errors"][0]
+    assert progress_events[-1]["phase"] == "completed"
+
+
+def test_relevance_word_boundaries_nfkd_and_gap_scan_filtering(monkeypatch):
+    import actions
+
+    # Word-boundary & NFKD checks
+    assert actions.score_finding_relevance("Tema Port", ["gari"], "Bulgaria court ruling", "Trade dispute") < 15
+    assert actions.score_finding_relevance("Cocaine route", ["cocaine"], "Grote cocaïne vangst in haven", "") >= 15
+
+    # scan_gap_in_db keeps DRIVE & relevant REGIONAL hits, drops noisy GDELT/RSS < 15
+    cur1 = MagicMock()
+    cur1.fetchone.return_value = {
+        "id": 8,
+        "priority": "HOOG",
+        "title": "Tema Port Gari #1",
+        "scan_queries": ["Tema Port gari"],
+    }
+    cur1.fetchall.return_value = []  # no Drive hits initially -> supply via search_drive_for_query
+    conn1 = MagicMock()
+    conn1.cursor.return_value = cur1
+
+    inserted_rows = []
+    cur3 = MagicMock()
+
+    def fake_exec(sql, params=None):
+        if "INSERT INTO gap_findings" in sql and params:
+            inserted_rows.append(params)
+
+    cur3.execute.side_effect = fake_exec
+    cur3.fetchone.return_value = {"id": 99}
+    conn3 = MagicMock()
+    conn3.cursor.return_value = cur3
+    conn_iter = iter([conn1, conn3])
+
+    monkeypatch.setattr(
+        actions,
+        "search_drive_for_query",
+        lambda c, q, limit=4: [{"source_type": "DRIVE", "title": "Tema Dossier", "snippet": "Gari", "url": None, "doc_id": 5}],
+    )
+    monkeypatch.setattr(
+        actions,
+        "fetch_gdelt_for_query",
+        lambda cl, q, limit=4: [{"source_type": "GDELT", "title": "Bulgaria tourism update", "snippet": "Nothing relevant", "url": "https://ex.test/1", "doc_id": None}],
+    )
+    monkeypatch.setattr(actions, "fetch_rss_for_query", lambda cl, q, limit=4: [])
+    monkeypatch.setattr(
+        actions,
+        "search_regional_feeds_for_query",
+        lambda cl, q, limit=4: [{"source_type": "REGIONAL", "title": "Tema Port gari cocaine bust", "snippet": "NACOC seizure at Tema", "url": "https://gh.test/2", "doc_id": None}],
+    )
+
+    res = actions.scan_gap_in_db(lambda: next(conn_iter), 8, lambda s: "ORANJE", notify_telegram=False)
+    sources = {row[1] for row in inserted_rows}
+    assert "DRIVE" in sources
+    assert "REGIONAL" in sources
+    assert "GDELT" not in sources
+    assert res["new_findings"] == 2
+
+
+def test_cron_news_regional_aviation_opensky_fallback_and_ensure_schema(monkeypatch):
+    import actions
+
+    # 1. cron_fetch_news ingests matching regional headlines alongside RSS
+    fake_rss = MagicMock()
+    fake_rss.status_code = 200
+    fake_rss.text = "<rss><channel></channel></rss>"
+    monkeypatch.setattr(main.httpx, "get", lambda *a, **kw: fake_rss)
+    monkeypatch.setattr(
+        actions,
+        "fetch_regional_feeds",
+        lambda cl, force_refresh=True: [
+            {"source_name": "CitiNews", "title": "Tema Port NACOC cocaine seizure update", "url": "https://citinewsroom.com/1"},
+            {"source_name": "CitiNews", "title": "Local football league match", "url": "https://citinewsroom.com/2"},
+        ],
+    )
+    recorded_events = []
+    cur_news = MagicMock()
+    cur_news.fetchone.return_value = {"id": 1}
+    cur_news.execute.side_effect = lambda sql, params=None: recorded_events.append(params) if params and "osint_events" in sql else None
+    conn_news = MagicMock()
+    conn_news.cursor.return_value = cur_news
+    monkeypatch.setattr(main, "get_conn", lambda: conn_news)
+    assert main.cron_fetch_news() is True
+    assert any(p and p[0] == "REGIONAL:CitiNews" for p in recorded_events)
+
+    # 2. cron_fetch_aviation falls back to OpenSky if all 5 adsb.lol hubs fail
+    recorded_layers = []
+    monkeypatch.setattr(main, "_record_layer_status", lambda *a: recorded_layers.append(a))
+
+    def fake_av_get(url, timeout=6):
+        r = MagicMock()
+        if "adsb.lol" in url:
+            raise RuntimeError("adsb down")
+        r.status_code = 200
+        r.json.return_value = {"states": [["icao1"], ["icao2"]]}
+        return r
+
+    cur_av = MagicMock()
+    conn_av = MagicMock()
+    conn_av.cursor.return_value = cur_av
+    monkeypatch.setattr(main, "get_conn", lambda: conn_av)
+    monkeypatch.setattr(main.httpx, "get", fake_av_get)
+    assert main.cron_fetch_aviation() is True
+    assert recorded_layers[-1][0] == "aviation" and "OpenSky fallback: 2" in recorded_layers[-1][2]
+
+    # 3. ensure_schema creates all new performance indexes
+    ddl_sql = []
+    cur_sch = MagicMock()
+    cur_sch.execute.side_effect = lambda sql, *a, **kw: ddl_sql.append(str(sql))
+    conn_sch = MagicMock()
+    conn_sch.cursor.return_value = cur_sch
+    monkeypatch.setattr(main, "get_conn", lambda: conn_sch)
+    monkeypatch.setattr(actions, "seed_defaults", lambda c: None)
+    main.ensure_schema(max_attempts=1, delay=0)
+    joined = "\n".join(ddl_sql)
+    assert "osint_events_cat_created_idx" in joined
+    assert "check_runs_ran_at_idx" in joined
+    assert "gap_findings_found_at_idx" in joined
+
